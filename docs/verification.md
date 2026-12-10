@@ -1,8 +1,10 @@
-# 폐쇄망 Oracle AI Database 26ai에서 Polaris와 MinIO의 Iceberg 테이블 읽기
+# 실제 배치의 검증 결과와 장애 분석 기록
 
-이 파일은 두 서버에서 시작한 PoC와 전용 DNS VM으로 이전한 시험 이력이다. 아래 초기 배치의 설정은 당시 분석을 위한 기록이다. 현재 구축 절차와 스크립트·SQL 원문은 [한 페이지 구축 가이드](../README.md)에 있다.
+현재 3대 서비스 VM 배치에서 확인한 결과를 먼저 제시한다. 이전 배치의 DNS·주소와 SQL은 해당 시점의 비교 기록이다. 새 환경은 [README 구축 순서](../README.md#prepare)를 따른다.
 
-### 2026-12-10 · Polaris VM에 사설 DNS와 Polaris를 함께 배치한 후
+<a id="current"></a>
+
+## 최종 배치 · 2026-12-10
 
 Polaris VM(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1.6.0을 실행했다. DNS와 Polaris는 같은 기본 사설 IP의 53과 443을 각각 사용한다. Object storage VM은 기본 사설 IP의 443에서 MinIO를 실행한다. 이전 Polaris·보조 주소 유닛의 자동 시작을 해제하고 이전 리스너를 내린 뒤 DB 조회를 반복했다.
 
@@ -14,7 +16,11 @@ Polaris VM(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1
 | 실제 사용자 SQL | ORCLPDB2에서 IBG_POC 비밀번호로 직접 로그인. 생성 SQL 815자. 5행, 수량 합계 1500, PASS 3건, FAIL 2건 |
 | 뷰·파일 | 두 뷰 각각 5행·1500. DBMS_CLOUD 서명 읽기로 metadata JSON 1757, manifest list 1794, manifest 4458, Parquet 1711바이트 |
 
-아래 절은 서비스 이전 전의 구성과 장애 분석 이력이다.
+이 결과를 재현하는 단계는 [사설 DNS 경로](../README.md#dns), [카탈로그·파일 조회](../README.md#queries), [합격 기준](../README.md#result)에 있다.
+
+<a id="history"></a>
+
+## 이전 배치의 검증 및 장애 분석
 
 ### 2026-12-10 14:21 KST · 전용 DNS 이전 후 검증
 
@@ -35,7 +41,7 @@ DB, 전용 DNS VM, Polaris·MinIO 서버의 3대 배치에서 검증했다. DB�
 
 Oracle DB가 외부 인터넷, 공용 AWS S3, OCI DNS에 접근할 수 없는 환경을 위한 PoC 기록이다. Oracle은 Polaris에서 현재 테이블과 스냅샷을 찾고, S3 형식의 호스트명으로 MinIO의 파일을 읽는다. 아래 IP, 호스트명 및 버킷 이름은 배포 예시다.
 
-**2026-12-10 최종 검증 성공.** Oracle의 `IBG_POC` 비밀번호 직접 로그인으로 Object storage VM의 기존 `polaris-native.service`와 `minio-native.service`를 조회했다. `MINIO_NATIVE_ONPREM`에서 SQL을 생성·실행해 **5행, 수량 합계 1500, PASS 3건, FAIL 2건**을 확인했다. DB의 버킷·Polaris 이름 세 개는 사설 DNS가 해석했고 두 서비스 모두 HTTPS 443을 사용했다.
+**Polaris와 MinIO를 같은 VM에서 운영하던 시점의 검증.** Oracle의 `IBG_POC` 비밀번호 직접 로그인으로 Object storage VM의 기존 `polaris-native.service`와 `minio-native.service`를 조회했다. `MINIO_NATIVE_ONPREM`에서 SQL을 생성·실행해 **5행, 수량 합계 1500, PASS 3건, FAIL 2건**을 확인했다. DB의 버킷·Polaris 이름 세 개는 사설 DNS가 해석했고 두 서비스 모두 HTTPS 443을 사용했다.
 
 ### 어디에서 막혔나
 
@@ -46,7 +52,7 @@ Oracle DB가 외부 인터넷, 공용 AWS S3, OCI DNS에 접근할 수 없는 �
 | DB가 S3 형식의 이름으로 폐쇄망 MinIO에 접속해야 함 | DB의 기본 리졸버를 사설 DNS로 지정했다. 버킷의 두 이름은 MinIO 주소로, Polaris 이름은 카탈로그 주소로 응답한다. DB발 TCP 53 질의와 두 사설 주소의 TCP 443 연결, MinIO가 수신한 원래 S3 호스트명을 대조했다. |
 | 기존 플랫폼에서 MinIO와 Polaris가 모두 HTTPS 기본 포트를 사용해야 함 | 기존 VNIC의 기본 주소에 MinIO를 유지하고 보조 사설 IPv4에 기존 Polaris JVM을 바인딩했다. DB에서 TLS 서버 이름을 확인하고, 포트를 생략한 HTTPS URI로 마운트했다. 앞선 비교에서는 명시적 `:443` 마운트가 SQL 생성 중 `ORA-20006`을 반환했다. |
 
-## 요청 경로와 인증
+### 요청 경로와 인증
 
 ```mermaid
 flowchart LR
@@ -69,7 +75,7 @@ flowchart LR
 
 예를 들어 Oracle이 만든 주소가 `https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/SALES/ORDERS/metadata/00001.metadata.json`이면, DNS는 호스트명에 대해 MinIO의 사설 IP만 응답한다. URL의 호스트명과 객체 경로는 유지된다. 이 호스트명은 TLS 이름 검증, S3 가상 호스트 버킷 선택, SigV4 서명 검증에 모두 쓰인다.
 
-## 사설 DNS와 서비스 이름
+### 사설 DNS와 서비스 이름
 
 예시에서 DNS와 MinIO는 플랫폼 서버의 기본 주소 `10.20.0.20`, Polaris HTTPS는 같은 인터페이스의 보조 주소 `10.20.0.30`이다. DB에서 플랫폼까지 TCP 53과 두 대상 주소의 TCP 443을 검증했다.
 
@@ -98,7 +104,7 @@ options use-vc timeout:2 attempts:1
 
 DB서버 VM의 최종 직접 로그인 시험에서는 시스템 리졸버를 사설 DNS로 전환하고 시스템 `/etc/hosts`에서도 PoC 세 줄을 제외했다. 성공 후 DB의 활성 NetworkManager 프로필에 사설 DNS와 `use-vc`를 저장하고 DHCP의 IPv4·IPv6 DNS 수신을 껐다. 실습 VM 이미지는 NetworkManager의 DNS 관리가 기본적으로 꺼져 있어 `dns=default`, `rc-manager=file`로 설정하고 OCI 호스트 정보 보존값 `PRESERVE_HOSTINFO=2`를 적용했다. 이 값은 해당 이미지에만 해당한다. DB서버 VM의 재부팅 없이 프로필을 다시 읽어 적용 상태를 검증했다.
 
-## MinIO와 Polaris
+### MinIO와 Polaris
 
 시험 DB는 Oracle AI Database 26ai Enterprise Edition 23.26.4.0.0(RU 40007731), 카탈로그는 Apache Polaris 1.6.0이다. 테스트 테이블은 파티션이 없는 Iceberg v2 / Parquet다. 완전 폐쇄망에 배포할 때는 DNS·MinIO 바이너리, Polaris 서버 배포본, JDK와 신뢰할 CA 인증서를 사전에 반입한다. DB·Polaris·MinIO의 시계는 같은 내부 시간원을 사용하도록 구성한다.
 
@@ -131,9 +137,9 @@ Polaris 카탈로그의 스토리지 설정 예시다. `endpointInternal`은 Pol
 }
 ```
 
-## 검증 순서
+### 검증 순서
 
-### 1. DB에서 DNS 응답과 TLS 이름 검증
+#### 1. DB에서 DNS 응답과 TLS 이름 검증
 
 ```bash
 DNS_IP=10.20.0.20
@@ -149,7 +155,7 @@ done
 
 `dig @서버`는 대상 DNS의 응답을, `getent`는 OS의 이름 조회 결과를 검사한다. 실제 Oracle 경로는 별도로 DB 요청 시각, DNS 서버의 A 응답, MinIO 로그의 클라이언트·호스트명·객체 경로·응답 코드를 맞춰 확인한다. MinIO 읽기 키를 사용하기 전에 두 버킷 이름이 사설 IP로만 해석되는지 검증한다.
 
-### 2. Oracle PDB의 ACL과 Wallet 확인
+#### 2. Oracle PDB의 ACL과 Wallet 확인
 
 아래 SQL은 DBA가 **시험 대상 PDB**에서 실행한다. 예시 이름을 실제 값으로 바꾼다.
 
@@ -220,7 +226,7 @@ END;
 
 `IBG_POC`에서 직접 호출한 `UTL_HTTP`와 `DBMS_CLOUD` 패키지 소유자의 직접 호출을 같은 고정 HTTPS URI로 비교하면 스키마에 따른 접근 차이를 볼 수 있다. PoC에서는 서비스 소유자용 진단 프로시저를 승인 후 고유 이름으로 생성해 한 번 실행하고 삭제했다. [Oracle DBMS_CLOUD 구성 검증 절차](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
 
-### 3. 카탈로그와 메타데이터 확인
+#### 3. 카탈로그와 메타데이터 확인
 
 기존 Polaris 카탈로그, Iceberg 테이블, 유효한 OAuth Credential 및 MinIO 읽기 Credential을 준비한다. 예시는 신규 마운트를 생성하므로 이미 존재하는 마운트는 조회 단계부터 사용한다.
 
@@ -269,7 +275,7 @@ FROM TABLE(DBMS_CATALOG.GET_TABLES(
 
 실제 비교에서는 URL에 `:443`을 명시한 마운트가 메타데이터 조회에 성공했으나 SQL 생성에서 `ORA-20006`이 발생했다. 포트를 생략한 마운트는 루트 ACE를 구성한 뒤 메타데이터 조회에 성공해 최종 시험에 사용했다. [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
 
-### 4. 저장소 읽기와 최종 SQL 판정
+#### 4. 저장소 읽기와 최종 SQL 판정
 
 ```sql
 -- GET_TABLES가 반환한 실제 HTTPS metadata_url을 바인딩한다.

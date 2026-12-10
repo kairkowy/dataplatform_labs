@@ -1,6 +1,23 @@
-# 사설 DNS를 먼저 검증하기
+# 사설 DNS 구축과 S3 버킷 이름 검증
 
-Polaris VM은 같은 사설 IP에서 DNS(53)와 Polaris(443)를 제공한다. Oracle이 만든 HTTPS URL의 **호스트명은 그대로 두고 DNS의 A 응답만 MinIO 사설 IP로 바꾼다.** 예를 들어 `https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/.../data/file.parquet`에서 DNS가 처리하는 부분은 `iceberg-lab.s3.us-east-1.amazonaws.com`이다. 객체 경로, TLS SNI, HTTP Host, SigV4 서명 대상은 원래 요청을 따른다. DNS 서버는 파일 트래픽을 중계하지 않는다.
+전체 구축 순서 중 DNS를 담당하는 작업자를 위한 가이드다. 서비스 배치와 연결 방향은 [구조도](../README.md#topology)에서 확인한다.
+
+## Oracle이 MinIO에서 파일 하나를 읽는 경로
+
+> [!IMPORTANT]
+> **버킷의 저장 위치는 `s3://iceberg-lab/`이다.** 이 구성에서 `amazonaws.com`은 Oracle이 HTTPS 요청을 만들 때 사용하는 호스트명에 나타난다. 사설 DNS는 그 이름에 **Object storage VM의 사설 IP**를 응답한다.
+
+아래는 예시 리전 `us-east-1`에서 동일한 Parquet 파일을 가리키는 두 주소와 실제 연결 목적지다. `part-00000.parquet`는 설명용 파일명이다.
+
+| 어느 단계에서 보는 값인가 | 예시 |
+| --- | --- |
+| Iceberg 메타데이터에 기록된 파일 위치 | `s3://iceberg-lab/iceberg/NATIVE_POC/ACCESS_TEST/data/part-00000.parquet` |
+| Oracle이 서명하고 요청하는 URL | `https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/part-00000.parquet` |
+| DB서버 VM이 TLS 연결을 여는 목적지 | `10.20.0.20:443` · Object storage VM의 MinIO |
+
+DB서버 VM은 Polaris에서 현재 스냅샷을 조회한 뒤 MinIO에서 파일을 직접 읽는다. DNS 질의에는 HTTPS URL의 **호스트명**만 들어간다. DNS 응답을 받은 뒤에도 TLS 서버 이름(SNI), HTTP `Host`, SigV4 서명에 쓰인 호스트명과 객체 경로는 유지된다. 따라서 MinIO가 원래 버킷 이름으로 요청을 받아 서명을 검증할 수 있다.
+
+**버킷마다 두 개의 정확한 A 레코드를 등록한다.** 이 실습에서는 Oracle이 버킷 탐색에 글로벌 이름을, 파일 읽기에 리전 이름을 사용했다. `minio.lake.test`는 Polaris와 작성기가 사용하는 내부 엔드포인트다.
 
 | DB 또는 Polaris가 질의할 A 이름 | 응답 예시 | 쓰임 |
 | --- | --- | --- |
@@ -9,7 +26,16 @@ Polaris VM은 같은 사설 IP에서 DNS(53)와 Polaris(443)를 제공한다. Or
 | `iceberg-lab.s3.amazonaws.com` | `10.20.0.20` | Oracle의 버킷 탐색 |
 | `iceberg-lab.s3.us-east-1.amazonaws.com` | `10.20.0.20` | Oracle의 메타데이터·manifest·Parquet 읽기 |
 
-### 1. DNS 서버에 레코드 설치
+**같은 버킷 이름을 사용하는 네 곳**
+
+| 설정 지점 | 예시 값과 역할 |
+| --- | --- |
+| 사설 DNS (Polaris VM) | 위 표의 글로벌·리전 버킷 이름 두 개의 A 응답을 모두 `10.20.0.20`으로 지정한다. |
+| MinIO 인증서 (Object storage VM) | SAN에 두 버킷 FQDN과 내부 이름 `minio.lake.test`를 포함한다. Oracle Wallet은 이 인증서의 발급 CA를 신뢰해야 한다. |
+| MinIO 가상 호스트 (Object storage VM) | `MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com`을 설정한다. MinIO는 요청 호스트의 도메인 접미사 앞에 붙은 `iceberg-lab`을 버킷 이름으로 인식한다. |
+| Oracle 네트워크 ACL (DB서버 VM) | 두 버킷 FQDN과 Polaris FQDN에 대한 HTTPS 443 접근을 구성한다. 이 실습의 ACE 권한명은 `HTTP`이며 요청 URL에는 `https://`를 사용한다. |
+
+## 1. Polaris VM의 DNS 서버에 레코드 설치
 
 Polaris VM(Oracle Linux 8)에 오프라인 RPM으로 `dnsmasq`, `bind-utils`, `nftables`를 설치한다. 구축 스크립트는 DNS 사설 주소의 53번 포트에 프로젝트 호스트들만 질의할 수 있게 nftables 규칙을 설치한다. Polaris VM에서는 Oracle Linux 8용 RPM의 공식 SHA-256과 RPM 서명을 확인한 뒤 오프라인으로 설치했다. `named`를 운영하는 조직에서는 같은 표의 이름을 내부 DNS의 정확한 레코드 또는 존으로 등록한다. [Oracle Linux 8 DNS 패키지와 체크섬](https://linux.oracle.com/errata/ELBA-2026-65916-0.html)
 
@@ -40,7 +66,7 @@ host-record=iceberg-lab.s3.amazonaws.com,10.20.0.20
 host-record=iceberg-lab.s3.us-east-1.amazonaws.com,10.20.0.20
 ```
 
-### 2. DB서버 VM·Object storage VM의 기본 리졸버와 Polaris VM의 서비스 리졸버
+## 2. DB서버 VM·Object storage VM의 기본 리졸버와 Polaris VM의 서비스 리졸버
 
 DB서버 VM과 Object storage VM은 아래 명령으로 기본 리졸버를 지정한다. Polaris VM의 Polaris JVM과 복구 유닛은 서비스 전용 resolv.conf로 같은 사설 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다. [예제 데이터 작성 명령](../README.md#seed)
 
@@ -55,7 +81,24 @@ dig @"$DNS_IP" +tcp +short "$REGIONAL_HOST" A
 sudo bash scripts/resolver.sh "$NIC"
 cat /etc/resolv.conf
 getent ahostsv4 "$POLARIS_HOST"
-getent ahostsv4 "$REGIONAL_HOST"
+```
+
+리졸버 설정 후 **DB서버 VM**에서 두 이름을 각각 확인한다. `dig`는 지정한 사설 DNS의 응답을, `getent`는 DB 호스트가 사용하는 기본 이름 해석 결과를 보여 준다.
+
+```bash
+source scripts/common.sh
+for host in "$GLOBAL_HOST" "$REGIONAL_HOST"; do
+    dns_ip=$(dig @"$DNS_IP" +tcp +short "$host" A | sort -u)
+    os_ip=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
+    printf '%s  DNS=%s  OS=%s\n' "$host" "$dns_ip" "$os_ip"
+done
+```
+
+예제 설정의 기대 출력은 다음과 같다. 두 줄 모두 DNS와 OS의 값이 `MINIO_IP`와 같아야 한다.
+
+```text
+iceberg-lab.s3.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
+iceberg-lab.s3.us-east-1.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
 ```
 
 DB의 유효 설정 예시는 다음과 같다.
@@ -81,18 +124,20 @@ sudo nmcli general reload conf
 sudo bash scripts/resolver.sh "$NIC"
 ```
 
-### 3. 서비스 시작 후 DB서버 VM에서 입증
+## 3. MinIO와 Polaris 기동 후 DB서버 VM에서 검증
 
 ```bash
 bash scripts/check-dns-tls.sh
 ```
 
-이 스크립트는 네 이름 모두에 대해 DNS 서버의 TCP 응답, OS 조회 결과, 예시 설정의 기대 IP를 비교하고 같은 이름의 `/etc/hosts` 항목도 확인한다. 이어 서버마다 CA 체인과 TLS 이름을 확인한다. Oracle SQL 실행 시 DNS 서버에서는 다음과 같이 DB발 요청을 관측할 수 있다.
+이 스크립트는 네 이름 모두에 대해 DNS 서버의 TCP 응답, OS 조회 결과, 예시 설정의 기대 IP를 비교하고 같은 이름의 `/etc/hosts` 항목도 확인한다. 이어 서버마다 CA 체인과 TLS 이름을 확인한다. Polaris VM의 별도 터미널에서 아래 명령을 실행하고 DB서버 VM에서 SQL을 조회하면 DB발 DNS 요청을 확인할 수 있다. 캡처는 `Ctrl+C`로 종료한다.
 
 ```bash
 source scripts/common.sh
 sudo tcpdump -n -i any "host $DB_IP and tcp port 53"
 ```
+
+## 4. 증상별 확인 순서
 
 | 증상 | 다음 확인 |
 | --- | --- |
@@ -101,3 +146,5 @@ sudo tcpdump -n -i any "host $DB_IP and tcp port 53"
 | 글로벌 이름은 성공하고 리전 이름은 실패 | 리전 A 레코드·인증서 SAN·MinIO 도메인·Oracle 443 ACE를 같은 이름으로 대조 |
 | DNS·TLS 성공, MinIO가 403과 요청 ID 반환 | MinIO에 도달했다. SigV4 리전, 읽기 키, 버킷·객체 정책을 점검 |
 | DNS 설정이 맞는데 Oracle만 `ORA-24247` | 루트와 대상 PDB의 ACL, 패키지 소유자와 실제 로그인 사용자를 확인 |
+
+실제 MinIO는 DB서버 VM의 리전 버킷 호스트명으로 수신한 Parquet GET에 HTTP 200을 반환했다. 같은 시각 Polaris VM에서 내부 MinIO 이름으로 읽은 메타데이터 GET은 HTTP 206이었다. [검증 기록](verification.md#current)
