@@ -2,34 +2,34 @@
 <title id="title">Oracle DB, DNS·Polaris, MinIO의 3대 서비스 VM</title>
 <desc id="desc">Oracle DB와 Polaris가 사설 DNS에 TCP 53으로 질의한다. Oracle은 OAuth로 Polaris의 카탈로그를 조회하고 MinIO에서 직접 SigV4 서명으로 Iceberg 파일을 읽는다. 아래에는 HTTPS URI와 실제 배치를 표시한다.</desc>
 <defs><marker id="dns" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#217a78"/></marker><marker id="cat" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#4668a0"/></marker><marker id="obj" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#a45c25"/></marker></defs>
-<style>text{font-family:"Malgun Gothic","Noto Sans CJK KR","Apple SD Gothic Neo",Arial,sans-serif;fill:#172d36}.title{font-size:31px;font-weight:700}.subtitle{font-size:17px;fill:#4a6066}.head{font-size:23px;font-weight:700}.body{font-size:17px}.small{font-size:15px;fill:#39525a}.edge{font-size:16px;font-weight:700}.code{font-family:Consolas,"Liberation Mono",monospace;font-size:15px;fill:#203840}.uri{font-family:Consolas,"Liberation Mono",monospace;font-size:14px;fill:#142f3b}.label{font-size:15px;font-weight:700;fill:#384e58}</style>
+<style>text{font-family:"Malgun Gothic","Noto Sans CJK KR","Apple SD Gothic Neo",Arial,sans-serif;fill:#172d36}.title{font-size:31px;font-weight:700}.subtitle{font-size:17px;fill:#4a6066}.head{font-size:23px;font-weight:700}.body{font-size:17px}.small{font-size:15px;fill:#39525a}.edge{font-size:16px;font-weight:700}.code{font-family:Consolas,"Liberation Mono",monospace;font-size:15px;fill:#203840}.uri{font-family:Consolas,"Liberation Mono",monospace;font-size:12.5px;fill:#142f3b}.label{font-size:15px;font-weight:700;fill:#384e58}</style>
 <rect x="0" y="0" width="1160" height="1016" rx="0" fill="#f5f8f7" stroke="none" stroke-width="1.5"/>
 <text x="35" y="50" class="title" >폐쇄망 Oracle 26ai와 Native Iceberg</text>
 <text x="36" y="82" class="subtitle" >서비스 VM 3대와 참조 VM 1대  |  DNS 질의, 카탈로그 조회, 객체 읽기의 네트워크 경로</text>
 <rect x="35" y="127" width="330" height="240" rx="14" fill="#ffffff" stroke="#b4c5cd" stroke-width="1.5"/>
-<text x="55" y="163" class="head" >DB서버 VM · Oracle DB</text>
-<text x="55" y="194" class="code" >db.lake.test  ·  10.20.0.10</text>
+<text x="55" y="163" class="head" >Oracle 데이터베이스</text>
+<text x="55" y="194" class="code" >db-26-2  ·  10.0.19.2</text>
 <text x="55" y="235" class="body" >DBMS_SHARE  ·  OAuth 갱신</text>
 <text x="55" y="268" class="body" >DBMS_CATALOG  ·  스냅샷 조회</text>
 <text x="55" y="301" class="body" >DBMS_CLOUD  ·  S3 객체 읽기</text>
 <text x="55" y="339" class="small" >Oracle Wallet  ·  내부 CA 신뢰</text>
 <rect x="690" y="98" width="449" height="308" rx="18" fill="#f1f7fb" stroke="#567494" stroke-width="2" stroke-dasharray="6 4"/>
 <rect x="702" y="107" width="425" height="115" rx="14" fill="#eaf6f3" stroke="#98c3b9" stroke-width="1.5"/>
-<text x="723" y="141" class="head" >Polaris VM · 사설 DNS</text>
-<text x="723" y="171" class="code" >dns.lake.test  ·  10.20.0.53:53</text>
+<text x="723" y="141" class="head" >사설 DNS</text>
+<text x="723" y="171" class="code" >aiagent  ·  10.0.123.24:53</text>
 <text x="723" y="199" class="body" >dnsmasq  ·  버킷 및 서비스 A 레코드</text>
 <rect x="702" y="276" width="425" height="119" rx="14" fill="#edf2fa" stroke="#a9bbd9" stroke-width="1.5"/>
-<text x="723" y="309" class="head" >Polaris VM · Apache Polaris</text>
-<text x="723" y="338" class="code" >polaris.lake.test  ·  10.20.0.53:443</text>
+<text x="723" y="309" class="head" >Polaris 카탈로그</text>
+<text x="723" y="338" class="code" >aiagent  ·  10.0.123.24:443</text>
 <text x="723" y="369" class="body" >Apache Polaris  ·  OAuth / Iceberg REST</text>
 <rect x="702" y="455" width="425" height="121" rx="14" fill="#fbf1e6" stroke="#d9bca0" stroke-width="1.5"/>
-<text x="723" y="489" class="head" >Object storage VM · MinIO</text>
-<text x="723" y="518" class="code" >minio.lake.test  ·  10.20.0.20:443</text>
+<text x="723" y="489" class="head" >오브젝트 스토리지 · MinIO</text>
+<text x="723" y="518" class="code" >ai-platform  ·  10.0.163.202:443</text>
 <text x="723" y="549" class="body" >S3 호환 저장소  ·  JSON / Avro / Parquet</text>
 <path d="M365 179 H470 V155 H698" fill="none" stroke="#217a78" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#dns)"/>
 <text x="476" y="141" class="edge" >TCP 53 · 이름 → 사설 IP</text>
 <path d="M365 260 H491 V320 H698" fill="none" stroke="#4668a0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#cat)"/>
-<text x="503" y="304" class="edge" >HTTPS 443 · Bearer</text>
+<text x="503" y="304" class="edge" >HTTPS 443 · OAuth Bearer</text>
 <path d="M250 367 V513 H698" fill="none" stroke="#a45c25" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#obj)"/>
 <text x="324" y="498" class="edge" >HTTPS 443 · S3 SigV4 · 파일 읽기</text>
 <path d="M1046 276 V225" fill="none" stroke="#217a78" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#dns)"/>
@@ -39,22 +39,22 @@
 <text x="37" y="619" class="head" >서비스별 URI와 DNS 매핑</text>
 <rect x="35" y="640" width="1092" height="279" rx="10" fill="#ffffff" stroke="#c6d1d2" stroke-width="1.5"/>
 <text x="52" y="670" class="label" >OAuth · POST</text>
-<text x="226" y="670" class="uri" >https://polaris.lake.test/api/catalog/v1/oauth/tokens</text>
+<text x="226" y="670" class="uri" >https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens</text>
 <path d="M51 684 H1110" stroke="#e1e7e7"/>
 <text x="52" y="716" class="label" >Iceberg REST · GET</text>
-<text x="226" y="716" class="uri" >https://polaris.lake.test/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST</text>
+<text x="226" y="716" class="uri" >https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST</text>
 <path d="M51 730 H1110" stroke="#e1e7e7"/>
 <text x="52" y="762" class="label" >버킷 탐색 · DNS</text>
-<text x="226" y="762" class="uri" >iceberg-lab.s3.amazonaws.com  /  iceberg-lab.s3.us-east-1.amazonaws.com</text>
+<text x="226" y="762" class="uri" >iceberg-native-poc.s3.amazonaws.com  /  iceberg-native-poc.s3.us-east-1.amazonaws.com</text>
 <path d="M51 776 H1110" stroke="#e1e7e7"/>
 <text x="52" y="808" class="label" >Oracle → MinIO</text>
-<text x="226" y="808" class="uri" >https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/&lt;file&gt;.parquet</text>
+<text x="226" y="808" class="uri" >https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/&lt;file&gt;.parquet</text>
 <path d="M51 822 H1110" stroke="#e1e7e7"/>
 <text x="52" y="854" class="label" >Polaris → MinIO</text>
-<text x="226" y="854" class="uri" >https://minio.lake.test</text>
+<text x="226" y="854" class="uri" >https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com</text>
 <path d="M51 868 H1110" stroke="#e1e7e7"/>
 <text x="52" y="900" class="label" >Iceberg 저장 위치</text>
-<text x="226" y="900" class="uri" >s3://iceberg-lab/iceberg/NATIVE_POC/ACCESS_TEST/</text>
+<text x="226" y="900" class="uri" >s3://iceberg-native-poc/iceberg/NATIVE_POC/ACCESS_TEST/</text>
 <text x="36" y="957" class="body" >서비스 VM 3대  ·  DB서버 VM / Polaris VM / Object storage VM      |      네 번째 VM은 참조용이며 조회 경로 밖에 있다.</text>
 <text x="36" y="988" class="small" >두 버킷 이름은 같은 MinIO IP로 해석된다. HTTPS 요청의 호스트명과 객체 경로는 유지된다.</text>
 </svg>

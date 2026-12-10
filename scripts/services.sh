@@ -2,73 +2,99 @@
 source "$(dirname "$0")/common.sh"
 need_root
 role=${1:-}
-dir=/etc/iceberg-lab
-tls=$dir/tls
 case "$role" in
-    minio) local_ip "$MINIO_IP"; account lake-minio; user=lake-minio; hosts=("$MINIO_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST");;
-    polaris) local_ip "$POLARIS_IP"; account lake-polaris; user=lake-polaris; hosts=("$POLARIS_HOST");;
+    minio)
+        local_ip 10.0.163.202
+        user=minio
+        tls=/etc/minio/certs
+        cert=/etc/minio/certs/public.crt
+        key=/etc/minio/certs/private.key
+        hosts=("ai-platform.subnet0lab23ai.labswoko.oraclevcn.com" "iceberg-native-poc.s3.amazonaws.com" "iceberg-native-poc.s3.us-east-1.amazonaws.com")
+        ;;
+    polaris)
+        local_ip 10.0.123.24
+        user=polaris
+        tls=/etc/polaris/certs
+        cert=/etc/polaris/certs/native443.crt
+        key=/etc/polaris/certs/native443.key
+        hosts=("polaris-443.native-iceberg.test")
+        ;;
     *) die 'Usage: bash scripts/services.sh minio|polaris' ;;
 esac
+# 기존 서비스가 있으면 설치된 유닛과 그 설정으로 기동한다. 아래의 새 유닛 작성은 최초 설치용이다.
+if systemctl cat "$role-native.service" >/dev/null 2>&1; then
+    systemctl enable --now "$role-native.service"
+    systemctl is-active "$role-native.service"
+    exit 0
+fi
+account "$user"
 for host in "${hosts[@]}"; do
-    openssl x509 -in "$tls/public.crt" -noout -checkhost "$host" | grep -F 'does match' >/dev/null || die "TLS SAN does not cover $host"
+    openssl x509 -in "$cert" -noout -checkhost "$host" | grep -F 'does match' >/dev/null || die "TLS SAN does not cover $host"
 done
-certpub=$(openssl x509 -in "$tls/public.crt" -pubkey -noout)
-keypub=$(openssl pkey -in "$tls/private.key" -pubout)
+certpub=$(openssl x509 -in "$cert" -pubkey -noout)
+keypub=$(openssl pkey -in "$key" -pubout)
 [[ $certpub == "$keypub" ]] || die 'Certificate and private key do not match'
-chown root:"$user" "$tls" "$tls/private.key"
+chown root:"$user" "$tls" "$key"
 chmod 0750 "$tls"
-chmod 0640 "$tls/private.key"
-chmod 0644 "$tls/public.crt" "$CA_FILE"
-envfile=$dir/$role.env
+chmod 0640 "$key"
+chmod 0644 "$cert"
+
 after=network-online.target
 if [[ $role == minio ]]; then
-    [[ -x /usr/local/bin/minio ]] || die 'Install offline minio binary first'
-    install -d -m 0750 -o root -g "$user" "$tls/CAs"
-    install -d -m 0750 -o "$user" -g "$user" /srv/minio/iceberg
+    [[ -x /usr/local/bin/minio ]] || die 'Install the offline MinIO binary first'
+    envfile=/etc/minio/minio.env
+    install -d -m 0750 -o minio -g minio /var/lib/minio /data/minio
     if [[ ! -e $envfile ]]; then
-        password=$(secret 'New MinIO lab-admin password')
-        (umask 077; printf 'MINIO_ROOT_USER=lab-admin\nMINIO_ROOT_PASSWORD=%s\n' "$password" > "$envfile")
+        id=$(access_id 'New MinIO root access key ID')
+        pw=$(secret 'New MinIO root secret key')
+        (umask 077; printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$id" "$pw" > "$envfile")
+        unset id pw
     fi
-    start="/usr/local/bin/minio server --address $MINIO_IP:443 --console-address 127.0.0.1:9001 --certs-dir $tls /srv/minio/iceberg"
-    settings="Environment=MINIO_DOMAIN=s3.amazonaws.com,s3.$REGION.amazonaws.com
-Environment=MINIO_SITE_REGION=$REGION"
+    start="/usr/local/bin/minio server --address 10.0.163.202:443 --console-address 127.0.0.1:9001 --certs-dir /etc/minio/certs /data/minio"
+    # MinIO는 두 도메인 접미사 앞의 이름을 버킷으로 인식한다. 사이트 리전은 S3 서명에 사용된다.
+    settings="Environment=MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com
+Environment=MINIO_SITE_REGION=us-east-1"
 else
-    [[ -x /opt/polaris/bin/server && -x $JAVA_HOME/bin/java ]] || die 'Check Polaris distribution and JAVA_HOME'
-    # Public CA certificates belong in the JVM default trust store (README).
+    [[ -x /opt/polaris/bin/server && -x /opt/polaris-java21/bin/java ]] || die 'Install the offline Polaris and Java 21 distributions first'
+    envfile=/etc/polaris/polaris.env
     if [[ ! -e $envfile ]]; then
-        oauth=$(secret 'Polaris bootstrap OAuth secret for lab-admin')
-        s3=$(secret 'MinIO password for lake-writer')
-        (umask 077; printf 'POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS,lab-admin,%s\nAWS_ACCESS_KEY_ID=lake-writer\nAWS_SECRET_ACCESS_KEY=%s\n' "$oauth" "$s3" > "$envfile")
+        # Polaris의 토큰 발급용 비밀값과 MinIO 쓰기용 S3 키를 각각 입력한다.
+        oauth=$(secret 'Polaris OAuth secret for principal root')
+        id=$(access_id 'MinIO writer access key ID')
+        pw=$(secret 'MinIO writer secret key')
+        (umask 077; printf 'POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS,root,%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$oauth" "$id" "$pw" > "$envfile")
+        unset oauth id pw
     fi
+    # Polaris 프로세스가 사설 DNS를 사용하도록 서비스 전용 resolv.conf를 준비한다.
     after="network-online.target iceberg-dns.service"
-    printf 'nameserver %s\noptions use-vc timeout:2 attempts:1\n' "$DNS_IP" > "$dir/polaris-resolv.conf"
-    chmod 0644 "$dir/polaris-resolv.conf"
-    install -d -o "$user" -g "$user" -m 0750 /opt/polaris/server/logs
+    printf 'nameserver 10.0.123.24\noptions use-vc timeout:2 attempts:1\n' > /etc/polaris/private-resolv.conf
+    chmod 0644 /etc/polaris/private-resolv.conf
+    install -d -o polaris -g polaris -m 0750 /var/lib/polaris /opt/polaris/server/logs
     start=/opt/polaris/bin/server
-    settings="BindReadOnlyPaths=$dir/polaris-resolv.conf:/etc/resolv.conf
-Environment=JAVA_HOME=$JAVA_HOME
-Environment=AWS_REGION=$REGION
+    settings="BindReadOnlyPaths=/etc/polaris/private-resolv.conf:/etc/resolv.conf
+Environment=JAVA_HOME=/opt/polaris-java21
+Environment=AWS_REGION=us-east-1
 Environment=POLARIS_REALM_CONTEXT_REALMS=POLARIS
 Environment=POLARIS_PERSISTENCE_TYPE=in-memory
 Environment=POLARIS_SECRETS_MANAGER_TYPE=in-memory
-Environment=QUARKUS_HTTP_HOST=$POLARIS_IP
+Environment=QUARKUS_HTTP_HOST=10.0.123.24
 Environment=QUARKUS_HTTP_SSL_PORT=443
 Environment=QUARKUS_HTTP_INSECURE_REQUESTS=disabled
-Environment=QUARKUS_HTTP_SSL_CERTIFICATE_FILES=$tls/public.crt
-Environment=QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES=$tls/private.key
+Environment=QUARKUS_HTTP_SSL_CERTIFICATE_FILES=/etc/polaris/certs/native443.crt
+Environment=QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES=/etc/polaris/certs/native443.key
 Environment=QUARKUS_MANAGEMENT_HOST=127.0.0.1
+Environment=QUARKUS_MANAGEMENT_PORT=8182
 Environment=QUARKUS_OTEL_SDK_DISABLED=true"
 fi
-cat > "/etc/systemd/system/iceberg-$role.service" <<EOF
+cat > "/etc/systemd/system/$role-native.service" <<EOF
 [Unit]
-Description=Iceberg lab $role
+Description=Native Iceberg lab $role
 After=$after
 Wants=$after
 [Service]
 User=$user
 Group=$user
-StateDirectory=iceberg-$role
-WorkingDirectory=/var/lib/iceberg-$role
+WorkingDirectory=/var/lib/$user
 EnvironmentFile=$envfile
 $settings
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -80,5 +106,5 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now "iceberg-$role"
-systemctl is-active "iceberg-$role"
+systemctl enable --now "$role-native.service"
+systemctl is-active "$role-native.service"

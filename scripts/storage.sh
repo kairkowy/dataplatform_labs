@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common.sh"
 need_root
-local_ip "$MINIO_IP"
+local_ip "10.0.163.202"
 export MC_CONFIG_DIR=/root/.mc-iceberg-lab
 install -d -m 0700 "$MC_CONFIG_DIR/certs/CAs"
-install -m 0644 "$CA_FILE" "$MC_CONFIG_DIR/certs/CAs/lab.pem"
-# The admin endpoint can be reached locally by its TLS name (private resolver).
-source /etc/iceberg-lab/minio.env
+install -m 0644 "/home/opc/native-iceberg-poc/certs/native-poc-ca.crt" "$MC_CONFIG_DIR/certs/CAs/lab.pem"
+# mc는 내부 CA와 MinIO의 TLS 호스트명을 사용한다. 관리자 키는 권한이 제한된 로컬 파일에서 읽는다.
+source /etc/minio/minio.env
 umask 077
 printf '%s\n%s\n' "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" |
-    mc alias set lake "https://$MINIO_HOST" --api S3v4 --path on >/dev/null
-mc mb --ignore-existing --region "$REGION" "lake/$BUCKET"
+    mc alias set native-poc "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com" --api S3v4 --path on >/dev/null
+mc mb --ignore-existing --region "us-east-1" "native-poc/iceberg-native-poc"
 work=$(mktemp -d)
 trap 'rm -f "$work/reader.json" "$work/writer.json"; rmdir "$work"' EXIT
+# Oracle 조회에는 읽기 정책을, 예제 데이터 작성에는 iceberg/ 아래의 쓰기도 허용하는 정책을 연결한다.
 for role in reader writer; do
     actions='"s3:GetObject"'
     if [[ $role == writer ]]; then
@@ -20,15 +21,16 @@ for role in reader writer; do
     fi
     cat > "$work/$role.json" <<EOF
 {"Version":"2012-10-17","Statement":[
- {"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::$BUCKET"]},
- {"Effect":"Allow","Action":[$actions],"Resource":["arn:aws:s3:::$BUCKET/iceberg/*"]}
+ {"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::iceberg-native-poc"]},
+ {"Effect":"Allow","Action":[$actions],"Resource":["arn:aws:s3:::iceberg-native-poc/iceberg/*"]}
 ]}
 EOF
-    mc admin policy create lake "iceberg-$role" "$work/$role.json"
-    if ! mc admin user info lake "lake-$role" >/dev/null 2>&1; then
-        pw=$(secret "New lake-$role password")
-        printf '%s\n%s\n' "lake-$role" "$pw" | mc admin user add lake >/dev/null
+    mc admin policy create native-poc "iceberg-$role" "$work/$role.json"
+    user_id=$(access_id "MinIO $role access key ID")
+    if ! mc admin user info native-poc "$user_id" >/dev/null 2>&1; then
+        pw=$(secret "MinIO $role secret key")
+        printf '%s\n%s\n' "$user_id" "$pw" | mc admin user add native-poc >/dev/null
         unset pw
     fi
-    mc admin policy attach lake "iceberg-$role" --user "lake-$role"
+    mc admin policy attach native-poc "iceberg-$role" --user "$user_id"
 done

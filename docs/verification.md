@@ -16,11 +16,15 @@ Polaris VM(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1
 | 실제 사용자 SQL | ORCLPDB2에서 IBG_POC 비밀번호로 직접 로그인. 생성 SQL 815자. 5행, 수량 합계 1500, PASS 3건, FAIL 2건 |
 | 뷰·파일 | 두 뷰 각각 5행·1500. DBMS_CLOUD 서명 읽기로 metadata JSON 1757, manifest list 1794, manifest 4458, Parquet 1711바이트 |
 
+DB서버 VM에서 실제 `IBG_POC@ORCLPDB2` 로그인으로 현재 `MINIO_NATIVE_ONPREM`의 조회 스크립트를 재실행해 5행·합계 1500·PASS 3·FAIL 2를 확인했다. OAuth Bearer와 S3 SigV4에 쓰인 두 Credential 이름은 [검증 환경의 인증 명세](../README.md#authentication)에 있다.
+
 이 결과를 재현하는 단계는 [사설 DNS 경로](../README.md#dns), [카탈로그·파일 조회](../README.md#queries), [합격 기준](../README.md#result)에 있다.
 
 <a id="history"></a>
 
 ## 이전 배치의 검증 및 장애 분석
+
+이 아래의 `lake.test`, `10.20.0.*` 및 실습용 마운트 이름은 이전 분석을 설명하는 예시다. 현재 VM에서 실행할 값과 스크립트는 [실측 프로필](../README.md#live-sql)을 사용한다.
 
 ### 2026-12-10 14:21 KST · 전용 DNS 이전 후 검증
 
