@@ -6,7 +6,7 @@ Oracle DB, 사설 DNS, Apache Polaris, MinIO를 **세 대의 Linux VM**에 구�
 
 **가장 먼저 사설 DNS를 구성한다.** Oracle이 생성하는 글로벌·리전 S3 버킷 이름을 모두 MinIO의 사설 IP로 해석해야 한다. 두 이름은 DNS뿐 아니라 MinIO 인증서 SAN, MinIO 가상 호스트 도메인, Oracle 443 ACL에서 일치해야 한다. [사설 DNS 설정·검증·장애 진단](docs/private-dns.md)
 
-**서비스를 실행하는 VM은 3대다.** db-26-2는 Oracle DB, aiagent는 사설 DNS와 Polaris, ai-platform은 MinIO를 실행한다. 네 번째 VM은 참조 환경이다. 아래 IP와 도메인은 배포 예시다. 각 단계의 실행 명령, 설정 파일, Bash·Python 스크립트, SQL 원문을 이 페이지에서 바로 읽을 수 있다.
+**서비스를 실행하는 VM은 3대다.** DB서버 VM은 Oracle DB, Polaris VM은 사설 DNS와 Polaris, Object storage VM은 MinIO를 실행한다. 네 번째 VM은 참조 환경이다. 아래 IP와 도메인은 배포 예시다. 각 단계의 실행 명령, 설정 파일, Bash·Python 스크립트, SQL 원문을 이 페이지에서 바로 읽을 수 있다.
 
 [구조도와 포트](#topology) · [0. 오프라인 준비](#prepare) · [1. 사설 DNS](#dns) · [2. TLS 인증서](#tls) · [3. MinIO](#minio) · [4. Polaris](#polaris) · [5. 예제 데이터](#seed) · [6. Oracle 구성·조회·뷰](#oracle) · [검증 결과](#result) · [실제 VM 서비스 운영](#operations)
 
@@ -16,10 +16,10 @@ Oracle DB, 사설 DNS, Apache Polaris, MinIO를 **세 대의 Linux VM**에 구�
 
 | 서버 | 예시 주소 | 설치할 구성 요소 |
 | --- | --- | --- |
-| db-26-2 · Oracle DB | `db.lake.test / 10.20.0.10` | Oracle AI Database 26ai, SQL*Plus, DBMS_CLOUD, Data Studio의 DBMS_CATALOG·DBMS_SHARE, 아웃바운드 TLS Wallet |
-| aiagent · 사설 DNS | `dns.lake.test / 10.20.0.53` | dnsmasq와 내부 A 레코드. 외부 포워더 없음 |
-| aiagent · Polaris | `polaris.lake.test / 10.20.0.53` | Apache Polaris 1.6.0, JDK 21, TLS, 예제 데이터 작성용 Python |
-| ai-platform · MinIO | `minio.lake.test / 10.20.0.20` | MinIO 서버·mc, 버킷, S3 읽기·쓰기 정책, TLS |
+| DB서버 VM · Oracle DB | `db.lake.test / 10.20.0.10` | Oracle AI Database 26ai, SQL*Plus, DBMS_CLOUD, Data Studio의 DBMS_CATALOG·DBMS_SHARE, 아웃바운드 TLS Wallet |
+| Polaris VM · 사설 DNS | `dns.lake.test / 10.20.0.53` | dnsmasq와 내부 A 레코드. 외부 포워더 없음 |
+| Polaris VM · Polaris | `polaris.lake.test / 10.20.0.53` | Apache Polaris 1.6.0, JDK 21, TLS, 예제 데이터 작성용 Python |
+| Object storage VM · MinIO | `minio.lake.test / 10.20.0.20` | MinIO 서버·mc, 버킷, S3 읽기·쓰기 정책, TLS |
 
 ![서비스 VM 3대와 참조 VM 1대. Oracle DB와 Polaris의 사설 DNS 조회, REST와 MinIO S3 요청의 프로토콜·URI](docs/architecture.svg)
 
@@ -28,8 +28,8 @@ Oracle DB, 사설 DNS, Apache Polaris, MinIO를 **세 대의 Linux VM**에 구�
 | DB·Polaris·MinIO 관리 클라이언트 | 사설 DNS | TCP 53. 이 가이드의 glibc는 `use-vc` 사용. UDP를 사용하는 클라이언트에는 UDP 53도 허용 |
 | DB | Polaris 사설 IP | TCP 443, OAuth 토큰과 카탈로그 조회 |
 | DB | MinIO 사설 IP | TCP 443, 버킷 탐색과 객체 읽기 |
-| Polaris 서버·예제 작성기 | MinIO 사설 IP | TCP 443, 메타데이터와 데이터 읽기·쓰기 |
-| SQL 클라이언트 | Oracle PDB 리스너 | DB 호스트에서 로컬 접속하는 예제. 외부 클라이언트 사용 시 그 출발지에서만 실제 DB 리스너 포트를 허용 |
+| Polaris VM의 카탈로그 서비스·예제 작성기 | MinIO 사설 IP | TCP 443, 메타데이터와 데이터 읽기·쓰기 |
+| SQL 클라이언트 | Oracle PDB 리스너 | DB서버 VM에서 로컬 접속하는 예제. 외부 클라이언트 사용 시 그 출발지에서만 실제 DB 리스너 포트를 허용 |
 
 세 서비스 VM은 각각 기본 NIC와 사설 IP 하나를 사용한다. 각 서버의 OS 방화벽과 네트워크 방화벽에 위 출발지·목적지를 함께 적용한다. 데이터 경로에는 마운트 URI의 기본 HTTPS 포트 443을 사용한다.
 
@@ -49,7 +49,7 @@ Oracle DB, 사설 DNS, Apache Polaris, MinIO를 **세 대의 Linux VM**에 구�
 
 Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으로 확인할 수 있다. [Polaris 1.6.0 배포본](https://polaris.apache.org/downloads/1.6.0/) · [MinIO 서버 설정](https://github.com/minio/minio/blob/master/docs/config/README.md)
 
-내부 반입 디렉터리를 역할별로 준비했다면 각 서버에서 아래처럼 RPM을 설치한다. aiagent에는 dns와 polaris 묶음을 모두 설치한다. DNS용 묶음에는 dnsmasq·bind-utils·nftables, Polaris용 묶음에는 JDK·Python·bind-utils를 넣는다. 대상 OS 버전·CPU·Python 버전에 맞는 의존성까지 같은 디렉터리에 둔다.
+내부 반입 디렉터리를 역할별로 준비했다면 각 서버에서 아래처럼 RPM을 설치한다. Polaris VM에는 dns와 polaris 묶음을 모두 설치한다. DNS용 묶음에는 dnsmasq·bind-utils·nftables, Polaris용 묶음에는 JDK·Python·bind-utils를 넣는다. 대상 OS 버전·CPU·Python 버전에 맞는 의존성까지 같은 디렉터리에 둔다.
 
 ```bash
 ROLE=dns       # 각 호스트에서 dns, minio, polaris, db 중 선택
@@ -125,7 +125,7 @@ secret() {
 
 ## 1. 사설 DNS 구축과 경로 확인
 
-aiagent는 같은 사설 IP에서 DNS(53)와 Polaris(443)를 제공한다. Oracle이 만든 HTTPS URL의 **호스트명은 그대로 두고 DNS의 A 응답만 MinIO 사설 IP로 바꾼다.** 예를 들어 `https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/.../data/file.parquet`에서 DNS가 처리하는 부분은 `iceberg-lab.s3.us-east-1.amazonaws.com`이다. 객체 경로, TLS SNI, HTTP Host, SigV4 서명 대상은 원래 요청을 따른다. DNS 서버는 파일 트래픽을 중계하지 않는다.
+Polaris VM은 같은 사설 IP에서 DNS(53)와 Polaris(443)를 제공한다. Oracle이 만든 HTTPS URL의 **호스트명은 그대로 두고 DNS의 A 응답만 MinIO 사설 IP로 바꾼다.** 예를 들어 `https://iceberg-lab.s3.us-east-1.amazonaws.com/iceberg/.../data/file.parquet`에서 DNS가 처리하는 부분은 `iceberg-lab.s3.us-east-1.amazonaws.com`이다. 객체 경로, TLS SNI, HTTP Host, SigV4 서명 대상은 원래 요청을 따른다. DNS 서버는 파일 트래픽을 중계하지 않는다.
 
 | DB 또는 Polaris가 질의할 A 이름 | 응답 예시 | 쓰임 |
 | --- | --- | --- |
@@ -134,9 +134,9 @@ aiagent는 같은 사설 IP에서 DNS(53)와 Polaris(443)를 제공한다. Oracl
 | `iceberg-lab.s3.amazonaws.com` | `10.20.0.20` | Oracle의 버킷 탐색 |
 | `iceberg-lab.s3.us-east-1.amazonaws.com` | `10.20.0.20` | Oracle의 메타데이터·manifest·Parquet 읽기 |
 
-### 1-1. aiagent의 사설 DNS에 레코드 설치
+### 1-1. Polaris VM의 사설 DNS에 레코드 설치
 
-aiagent(Oracle Linux 8)에 오프라인 RPM으로 `dnsmasq`, `bind-utils`, `nftables`를 설치한다. 구축 스크립트는 DNS 사설 주소의 53번 포트에 프로젝트 호스트들만 질의할 수 있게 nftables 규칙을 설치한다. aiagent에서는 Oracle Linux 8용 RPM의 공식 SHA-256과 RPM 서명을 확인한 뒤 오프라인으로 설치했다. `named`를 운영하는 조직에서는 같은 표의 이름을 내부 DNS의 정확한 레코드 또는 존으로 등록한다. [Oracle Linux 8 DNS 패키지와 체크섬](https://linux.oracle.com/errata/ELBA-2026-65916-0.html)
+Polaris VM(Oracle Linux 8)에 오프라인 RPM으로 `dnsmasq`, `bind-utils`, `nftables`를 설치한다. 구축 스크립트는 DNS 사설 주소의 53번 포트에 프로젝트 호스트들만 질의할 수 있게 nftables 규칙을 설치한다. Polaris VM에서는 Oracle Linux 8용 RPM의 공식 SHA-256과 RPM 서명을 확인한 뒤 오프라인으로 설치했다. `named`를 운영하는 조직에서는 같은 표의 이름을 내부 DNS의 정확한 레코드 또는 존으로 등록한다. [Oracle Linux 8 DNS 패키지와 체크섬](https://linux.oracle.com/errata/ELBA-2026-65916-0.html)
 
 ```bash
 source scripts/common.sh
@@ -151,7 +151,7 @@ for h in "$POLARIS_HOST" "$MINIO_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST"; do
 done
 ```
 
-aiagent의 사설 IP에서 53번 포트가 사용 중이면 기존 리스너가 어느 인터페이스에 바인딩했는지 먼저 확인한다. 생성되는 설정의 핵심은 아래와 같다. `no-resolv`와 `no-hosts`를 사용하고 상위 DNS를 정의하지 않는다. 스크립트는 DB와 DNS 자체의 이름도 등록한다.
+Polaris VM의 사설 IP에서 53번 포트가 사용 중이면 기존 리스너가 어느 인터페이스에 바인딩했는지 먼저 확인한다. 생성되는 설정의 핵심은 아래와 같다. `no-resolv`와 `no-hosts`를 사용하고 상위 DNS를 정의하지 않는다. 스크립트는 DB와 DNS 자체의 이름도 등록한다.
 
 ```ini
 listen-address=10.20.0.53
@@ -255,11 +255,11 @@ die 'DNS did not return the expected bucket A record'
 
 </details>
 
-### 1-2. DB·MinIO의 기본 리졸버와 aiagent의 서비스 리졸버
+### 1-2. DB서버 VM·Object storage VM의 기본 리졸버와 Polaris VM의 서비스 리졸버
 
-DB와 MinIO VM은 아래 명령으로 기본 리졸버를 지정한다. aiagent의 Polaris JVM과 복구 유닛은 서비스 전용 resolv.conf로 같은 사설 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다.
+DB서버 VM과 Object storage VM은 아래 명령으로 기본 리졸버를 지정한다. Polaris VM의 Polaris JVM과 복구 유닛은 서비스 전용 resolv.conf로 같은 사설 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다.
 
-DB와 MinIO에서 다음을 실행한다. MinIO 서버의 관리 도구는 로컬 서비스의 인증서 이름을 사용한다. 다른 업무용 내부 이름도 필요한 환경에서는 전환 전에 사설 DNS에 그 이름을 준비한다.
+DB서버 VM과 Object storage VM에서 다음을 실행한다. MinIO 서버의 관리 도구는 로컬 서비스의 인증서 이름을 사용한다. 다른 업무용 내부 이름도 필요한 환경에서는 전환 전에 사설 DNS에 그 이름을 준비한다.
 
 ```bash
 source scripts/common.sh
@@ -326,7 +326,7 @@ done
 
 </details>
 
-### 1-3. HTTPS 서비스를 시작한 후 DB VM에서 확인
+### 1-3. HTTPS 서비스를 시작한 후 DB서버 VM에서 확인
 
 ```bash
 bash scripts/check-dns-tls.sh
@@ -378,9 +378,9 @@ sudo tcpdump -n -i any "host $DB_IP and tcp port 53"
 다음 명령은 각 서버에 개인 키와 CSR을 생성한다. `minio`와 `polaris`는 **각각 자기 서버**에서 실행한다.
 
 ```bash
-# MinIO 서버
+# Object storage VM
 sudo bash scripts/tls-csr.sh minio
-# Polaris 서버
+# Polaris VM
 sudo bash scripts/tls-csr.sh polaris
 ```
 
@@ -395,13 +395,13 @@ source scripts/common.sh
 sudo install -D -m 0644 /srv/offline/lake-ca.pem "$CA_FILE"
 sudo install -m 0644 "$CA_FILE" /etc/pki/ca-trust/source/anchors/lake-ca.pem
 sudo update-ca-trust
-# Polaris 서버의 실제 JDK로 확인한다. 없으면 내부 CA를 등록한다.
+# Polaris VM의 실제 JDK로 확인한다. 없으면 내부 CA를 등록한다.
 "$JAVA_HOME/bin/keytool" -list -cacerts
 # 별도 JDK 저장소일 때만 실행. 프롬프트에서 저장소 암호와 인증서 지문을 확인한다.
 sudo "$JAVA_HOME/bin/keytool" -importcert -cacerts -alias lake-internal-ca -file "$CA_FILE"
 ```
 
-DB 서버에도 첫 번째 `install -D` 명령으로 CA 파일을 둔다. Oracle 패키지가 쓰는 Wallet은 6단계에서 구성한다.
+DB서버 VM에도 첫 번째 `install -D` 명령으로 CA 파일을 둔다. Oracle 패키지가 쓰는 Wallet은 6단계에서 구성한다.
 
 <details open>
 <summary>각 서비스의 인증서 요청과 SAN 생성 · <code>scripts/tls-csr.sh</code></summary>
@@ -428,7 +428,7 @@ printf 'CSR: %s/server.csr\nRequired SAN: %s\n' "$dir" "$san"
 
 <a id="minio"></a>
 
-## 3. MinIO 서버와 버킷 구성
+## 3. Object storage VM에 MinIO와 버킷 구성
 
 아래는 내부 반입 경로가 `/srv/offline`인 예다. CentOS/RHEL 계열의 신규 전용 호스트에서 실행한다. 볼륨을 별도로 쓰면 먼저 `/srv/minio/iceberg`에 마운트한다.
 
@@ -588,9 +588,9 @@ done
 
 <a id="polaris"></a>
 
-## 4. Polaris 서버 구성
+## 4. Polaris VM에 카탈로그 서비스 구성
 
-OL8 x86_64의 aiagent에서 Java 21로 Polaris 1.6.0을 실행했다. CA 등록 도구인 keytool을 포함하는 JDK 또는 런타임을 설치하고 `JAVA_HOME`을 실제 경로에 맞춘다. tgz의 최상위 디렉터리를 확인한 뒤 **`/opt/polaris/bin/server`가 실행 가능한 위치**에 배포본 전체를 푼다. 아래는 최상위 디렉터리가 하나인 배포본 예다.
+Oracle Linux 8(x86_64)이 설치된 Polaris VM에서 Java 21로 Polaris 1.6.0을 실행했다. CA 등록 도구인 keytool을 포함하는 JDK 또는 런타임을 설치하고 `JAVA_HOME`을 실제 경로에 맞춘다. tgz의 최상위 디렉터리를 확인한 뒤 **`/opt/polaris/bin/server`가 실행 가능한 위치**에 배포본 전체를 푼다. 아래는 최상위 디렉터리가 하나인 배포본 예다.
 
 ```bash
 source scripts/common.sh
@@ -604,7 +604,7 @@ sudo nsenter -t "$pid" -m -r -- getent ahostsv4 "$MINIO_HOST"
 sudo nsenter -t "$pid" -m -r -- curl --cacert "$CA_FILE" -sS -o /dev/null -w '%{http_code}\n' "https://$POLARIS_HOST/api/catalog/v1/config"
 ```
 
-JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 이때 입력하는 **Polaris `lab-admin` OAuth secret**과 MinIO 관리자 암호는 별개다. 스크립트는 서비스에 Java 21, aiagent 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다. DB 서버에서 `bash scripts/check-dns-tls.sh`로 네 이름에 대한 검증을 마친다.
+JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 이때 입력하는 **Polaris `lab-admin` OAuth secret**과 MinIO 관리자 암호는 별개다. 스크립트는 서비스에 Java 21, Polaris VM 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다. DB서버 VM에서 `bash scripts/check-dns-tls.sh`로 네 이름에 대한 검증을 마친다.
 
 이 실습은 단일 노드 MinIO와 Polaris의 `in-memory` 메타스토어를 사용한다. **Polaris가 재시작하면 카탈로그 등록이 사라진다.** 데이터가 남은 창고에서 시드 스크립트를 다시 실행하기 전에 권위 있는 기존 metadata URI로 테이블을 재등록한다. 아래 실습은 새 창고용이다. 운영 배포에서는 영속 메타스토어, 백업, 읽기 전용 Polaris principal을 준비한다. [Apache Polaris](https://polaris.apache.org/releases/1.6.0/) · [JDBC 메타스토어 예제](https://polaris.apache.org/guides/jdbc/)
 
@@ -614,7 +614,7 @@ JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 
 
 ## 5. Iceberg 데이터 5행 생성
 
-Polaris 서버에서 작성기를 실행한다. 예제는 REST 관리 API로 `native_catalog`를 구성하고 PyIceberg로 `NATIVE_POC.ACCESS_TEST` 테이블을 만든다. REST용 Bearer와 스토리지용 S3 자격 증명은 별도로 전달한다. `endpointInternal=https://minio.lake.test`를 설정하며 Oracle에 공개할 별도 S3 endpoint는 생략한다.
+Polaris VM에서 작성기를 실행한다. 예제는 REST 관리 API로 `native_catalog`를 구성하고 PyIceberg로 `NATIVE_POC.ACCESS_TEST` 테이블을 만든다. REST용 Bearer와 스토리지용 S3 자격 증명은 별도로 전달한다. `endpointInternal=https://minio.lake.test`를 설정하며 Oracle에 공개할 별도 S3 endpoint는 생략한다.
 
 ```bash
 source scripts/common.sh
@@ -803,7 +803,7 @@ done
 
 ### 6-2. 아웃바운드 HTTPS용 Wallet
 
-DB 서버에서 [DNS·TLS 확인](#dns)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
+DB서버 VM에서 [DNS·TLS 확인](#dns)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
 
 ```bash
 source scripts/common.sh
@@ -941,7 +941,7 @@ end;
 
 현재 PoC PDB에서는 `DATA_PUMP_DIR` 객체가 이미 존재한다. 실습의 두 뷰는 `ICEBERG_LAB_LOG`를 사용한다. 기본 디렉터리를 참조하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`도 사용할 때는 DBA가 다음 순서로 적용한다. 이 권한의 범위는 해당 디렉터리의 파일 전체이므로 기존 덤프·로그의 용도를 먼저 확인한다. [Oracle의 DBMS_CLOUD 사용자 권한 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/grant-minimal-privileges-user-role-use-dbms_cloud.html)
 
-**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB 서버에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
+**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB서버 VM에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
 
 ```bash
 source scripts/common.sh
@@ -1058,7 +1058,7 @@ exit success
 
 ### 6-4. Credential 생성과 카탈로그 마운트
 
-DB 호스트에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](scripts/credentials.py)
+DB서버 VM에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](scripts/credentials.py)
 
 ```bash
 source scripts/common.sh
@@ -1182,7 +1182,7 @@ exit success
 
 ### 6-6. 객체 파일 연결과 Oracle 뷰
 
-Polaris 서버의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
+Polaris VM의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
 
 ```bash
 source scripts/common.sh
@@ -1278,9 +1278,9 @@ exit success
 | 4 | ANTENNA | 400 | PASS |
 | 5 | CONTROL_UNIT | 500 | FAIL |
 
-**합격 기준은 5행, 수량 합계 1500, PASS 3건, FAIL 2건이다.** 2026-12-10 aiagent에 DNS와 Polaris를 함께 배치하고 ai-platform의 구 Polaris를 중지한 뒤, 실제 `IBG_POC` 직접 로그인에서 이 값을 확인했다. 두 뷰도 각각 5행과 1500을 반환했고, 개별 서명 요청으로 metadata JSON, manifest list, manifest, Parquet를 모두 읽었다.
+**합격 기준은 5행, 수량 합계 1500, PASS 3건, FAIL 2건이다.** 2026-12-10 Polaris VM에 DNS와 Polaris를 함께 배치하고 Object storage VM의 구 Polaris를 중지한 뒤, 실제 `IBG_POC` 직접 로그인에서 이 값을 확인했다. 두 뷰도 각각 5행과 1500을 반환했고, 개별 서명 요청으로 metadata JSON, manifest list, manifest, Parquet를 모두 읽었다.
 
-현재 배치에서 aiagent가 DNS와 Polaris를 제공하며 ai-platform은 MinIO를 실행한다. [SQL·파일 읽기 검증 기록](docs/verification.md)
+현재 배치에서 Polaris VM이 DNS와 Polaris를 제공하며 Object storage VM은 MinIO를 실행한다. [SQL·파일 읽기 검증 기록](docs/verification.md)
 
 <a id="operations"></a>
 
@@ -1290,13 +1290,13 @@ exit success
 
 | VM | 운영 대상 | 정상 판정 |
 | --- | --- | --- |
-| aiagent (OL8) | `iceberg-dns`, `polaris-native`, `native-polaris-catalog-restore` | TCP 53 A 레코드, 새 Polaris의 HTTPS 443, 복구 로그의 스냅샷 |
-| ai-platform | `minio-native` | HTTPS 443의 `/minio/health/live`가 200 |
-| db-26-2 | 리스너 `LISTENER`, 인스턴스 `orcl`, PDB `ORCLPDB2` | PDB가 READ WRITE, 두 뷰가 각각 5행·합계 1500 |
+| Polaris VM (OL8) | `iceberg-dns`, `polaris-native`, `native-polaris-catalog-restore` | TCP 53 A 레코드, 새 Polaris의 HTTPS 443, 복구 로그의 스냅샷 |
+| Object storage VM | `minio-native` | HTTPS 443의 `/minio/health/live`가 200 |
+| DB서버 VM | 리스너 `LISTENER`, 인스턴스 `orcl`, PDB `ORCLPDB2` | PDB가 READ WRITE, 두 뷰가 각각 5행·합계 1500 |
 
-**전체 시작 순서**는 aiagent의 DNS → ai-platform의 MinIO → aiagent의 Polaris·카탈로그 복구 → db-26-2의 리스너·DB → SQL 검증이다. **전체 중지**는 실습 쿼리와 쓰기 작업을 끝낸 뒤 DB·리스너 → Polaris → MinIO → DNS 순서로 진행한다. 아래 각 블록에서 필요한 동작을 선택한다.
+**전체 시작 순서**는 Polaris VM의 DNS → Object storage VM의 MinIO → Polaris VM의 Polaris·카탈로그 복구 → DB서버 VM의 리스너·DB → SQL 검증이다. **전체 중지**는 실습 쿼리와 쓰기 작업을 끝낸 뒤 DB·리스너 → Polaris → MinIO → DNS 순서로 진행한다. 아래 각 블록에서 필요한 동작을 선택한다.
 
-### aiagent · 사설 DNS
+### Polaris VM · 사설 DNS
 
 | 동작 | 실행 명령 |
 | --- | --- |
@@ -1304,7 +1304,7 @@ exit success
 | 중지 | `sudo systemctl stop iceberg-dns` |
 | 설정 검사 후 재시작 | `sudo /usr/sbin/dnsmasq --test --conf-file=/etc/iceberg-private-dns/dnsmasq.conf && sudo systemctl restart iceberg-dns` |
 
-시작하거나 재시작한 뒤 aiagent에서 실행한다. Polaris 이름은 DNS와 같은 aiagent 주소, 글로벌·리전 버킷 이름은 모두 ai-platform 주소가 나와야 한다.
+시작하거나 재시작한 뒤 Polaris VM에서 실행한다. Polaris 이름은 Polaris VM의 사설 IP로, 글로벌·리전 버킷 이름은 모두 Object storage VM의 사설 IP로 해석되어야 한다.
 
 ```bash
 sudo systemctl is-active iceberg-dns
@@ -1318,7 +1318,7 @@ while read -r name expected; do
 done
 ```
 
-### ai-platform · MinIO
+### Object storage VM · MinIO
 
 | 동작 | 실행 명령 |
 | --- | --- |
@@ -1326,7 +1326,7 @@ done
 | 중지 | `sudo systemctl stop minio-native` |
 | 재시작 | `sudo systemctl restart minio-native` |
 
-시작 후 ai-platform에서 실제 저장소의 인증서 이름으로 점검한다. `-k` 없이 내부 CA와 TLS 서버 이름까지 검사한다.
+시작 후 Object storage VM에서 실제 저장소의 인증서 이름으로 점검한다. `-k` 없이 내부 CA와 TLS 서버 이름까지 검사한다.
 
 ```bash
 sudo systemctl is-active minio-native
@@ -1337,7 +1337,7 @@ sudo curl --noproxy '*' --cacert /home/opc/native-iceberg-poc/certs/native-poc-c
   "https://$minio_host/minio/health/live"
 ```
 
-### aiagent · Polaris와 카탈로그 복구
+### Polaris VM · Polaris와 카탈로그 복구
 
 | 동작 | 실행 명령 |
 | --- | --- |
@@ -1362,7 +1362,7 @@ sudo systemctl restart native-polaris-catalog-restore
 
 이 복구 설정은 **이 실습의 고정된 5행 스냅샷 하나**를 대상으로 한다. 테이블을 갱신하는 환경에서는 재시작 전에 현재 커밋을 보존하도록 영속 카탈로그 또는 복구 절차를 갖춘다.
 
-### db-26-2 · Oracle 리스너와 데이터베이스
+### DB서버 VM · Oracle 리스너와 데이터베이스
 
 이 VM에서는 단일 인스턴스와 리스너를 Oracle 소프트웨어 소유자로 관리한다. 새 셸에서 아래 환경을 먼저 설정한다.
 
@@ -1413,7 +1413,7 @@ SQL
 lsnrctl services LISTENER
 ```
 
-**최종 확인**은 db-26-2에서 실제 PDB 서비스명을 찾고 `IBG_POC`로 직접 로그인해 실행한다. 비밀번호는 SQL*Plus 프롬프트에 입력한다.
+**최종 확인**은 DB서버 VM에서 실제 PDB 서비스명을 찾고 `IBG_POC`로 직접 로그인해 실행한다. 비밀번호는 SQL*Plus 프롬프트에 입력한다.
 
 ```bash
 export NLS_LANG=AMERICAN_AMERICA.AL32UTF8

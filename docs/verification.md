@@ -2,15 +2,15 @@
 
 이 파일은 두 서버에서 시작한 PoC와 전용 DNS VM으로 이전한 시험 이력이다. 아래 초기 배치의 설정은 당시 분석을 위한 기록이다. 현재 구축 절차와 스크립트·SQL 원문은 [한 페이지 구축 가이드](../README.md)에 있다.
 
-### 2026-12-10 · aiagent에 사설 DNS와 Polaris를 함께 배치한 후
+### 2026-12-10 · Polaris VM에 사설 DNS와 Polaris를 함께 배치한 후
 
-aiagent(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1.6.0을 실행했다. DNS와 Polaris는 같은 기본 사설 IP의 53과 443을 각각 사용한다. ai-platform은 기본 사설 IP의 443에서 MinIO를 실행한다. 이전 Polaris·보조 주소 유닛의 자동 시작을 해제하고 이전 리스너를 내린 뒤 DB 조회를 반복했다.
+Polaris VM(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1.6.0을 실행했다. DNS와 Polaris는 같은 기본 사설 IP의 53과 443을 각각 사용한다. Object storage VM은 기본 사설 IP의 443에서 MinIO를 실행한다. 이전 Polaris·보조 주소 유닛의 자동 시작을 해제하고 이전 리스너를 내린 뒤 DB 조회를 반복했다.
 
 | 실제 확인 항목 | 결과 |
 | --- | --- |
-| TLS와 OAuth | db-26-2에서 기존 CA로 새 서버의 인증서 이름을 확인했다. aiagent에서 인증된 카탈로그·네임스페이스·테이블 조회 모두 200 |
-| 사설 DNS와 두 마운트 | Oracle VM의 기본 리졸버로 Polaris는 aiagent, 두 S3 버킷 이름은 ai-platform 주소로 해석됐다. 두 마운트의 스냅샷은 모두 `6552623031202295028` |
-| 요청 경로 | 동일 SQL 실행 구간에 DB → aiagent의 TCP 53 질의 및 443 연결이 관측됐다. MinIO는 aiagent의 내부 이름 사용 metadata GET 206과 DB의 S3 버킷 이름 사용 Parquet GET 200을 기록했다. |
+| TLS와 OAuth | DB서버 VM에서 기존 CA로 새 서버의 인증서 이름을 확인했다. Polaris VM에서 인증된 카탈로그·네임스페이스·테이블 조회 모두 200 |
+| 사설 DNS와 두 마운트 | DB서버 VM에서 Polaris 이름은 Polaris VM의 사설 IP로, 두 S3 버킷 이름은 Object storage VM의 사설 IP로 해석됐다. 두 마운트의 스냅샷은 모두 `6552623031202295028` |
+| 요청 경로 | 동일 SQL 실행 구간에 DB서버 VM에서 Polaris VM으로 향하는 TCP 53 질의와 443 연결이 관측됐다. MinIO는 Polaris VM의 내부 이름 사용 metadata GET 206과 DB의 S3 버킷 이름 사용 Parquet GET 200을 기록했다. |
 | 실제 사용자 SQL | ORCLPDB2에서 IBG_POC 비밀번호로 직접 로그인. 생성 SQL 815자. 5행, 수량 합계 1500, PASS 3건, FAIL 2건 |
 | 뷰·파일 | 두 뷰 각각 5행·1500. DBMS_CLOUD 서명 읽기로 metadata JSON 1757, manifest list 1794, manifest 4458, Parquet 1711바이트 |
 
@@ -35,7 +35,7 @@ DB, 전용 DNS VM, Polaris·MinIO 서버의 3대 배치에서 검증했다. DB�
 
 Oracle DB가 외부 인터넷, 공용 AWS S3, OCI DNS에 접근할 수 없는 환경을 위한 PoC 기록이다. Oracle은 Polaris에서 현재 테이블과 스냅샷을 찾고, S3 형식의 호스트명으로 MinIO의 파일을 읽는다. 아래 IP, 호스트명 및 버킷 이름은 배포 예시다.
 
-**2026-12-10 최종 검증 성공.** Oracle의 `IBG_POC` 비밀번호 직접 로그인으로 ai-platform의 기존 `polaris-native.service`와 `minio-native.service`를 조회했다. `MINIO_NATIVE_ONPREM`에서 SQL을 생성·실행해 **5행, 수량 합계 1500, PASS 3건, FAIL 2건**을 확인했다. DB의 버킷·Polaris 이름 세 개는 사설 DNS가 해석했고 두 서비스 모두 HTTPS 443을 사용했다.
+**2026-12-10 최종 검증 성공.** Oracle의 `IBG_POC` 비밀번호 직접 로그인으로 Object storage VM의 기존 `polaris-native.service`와 `minio-native.service`를 조회했다. `MINIO_NATIVE_ONPREM`에서 SQL을 생성·실행해 **5행, 수량 합계 1500, PASS 3건, FAIL 2건**을 확인했다. DB의 버킷·Polaris 이름 세 개는 사설 DNS가 해석했고 두 서비스 모두 HTTPS 443을 사용했다.
 
 ### 어디에서 막혔나
 
@@ -96,7 +96,7 @@ nameserver 10.20.0.20
 options use-vc timeout:2 attempts:1
 ```
 
-DB 서버의 최종 직접 로그인 시험에서는 시스템 리졸버를 사설 DNS로 전환하고 시스템 `/etc/hosts`에서도 PoC 세 줄을 제외했다. 성공 후 DB의 활성 NetworkManager 프로필에 사설 DNS와 `use-vc`를 저장하고 DHCP의 IPv4·IPv6 DNS 수신을 껐다. 실습 VM 이미지는 NetworkManager의 DNS 관리가 기본적으로 꺼져 있어 `dns=default`, `rc-manager=file`로 설정하고 OCI 호스트 정보 보존값 `PRESERVE_HOSTINFO=2`를 적용했다. 이 값은 해당 이미지에만 해당한다. DB 호스트의 재부팅 없이 프로필을 다시 읽어 적용 상태를 검증했다.
+DB서버 VM의 최종 직접 로그인 시험에서는 시스템 리졸버를 사설 DNS로 전환하고 시스템 `/etc/hosts`에서도 PoC 세 줄을 제외했다. 성공 후 DB의 활성 NetworkManager 프로필에 사설 DNS와 `use-vc`를 저장하고 DHCP의 IPv4·IPv6 DNS 수신을 껐다. 실습 VM 이미지는 NetworkManager의 DNS 관리가 기본적으로 꺼져 있어 `dns=default`, `rc-manager=file`로 설정하고 OCI 호스트 정보 보존값 `PRESERVE_HOSTINFO=2`를 적용했다. 이 값은 해당 이미지에만 해당한다. DB서버 VM의 재부팅 없이 프로필을 다시 읽어 적용 상태를 검증했다.
 
 ## MinIO와 Polaris
 

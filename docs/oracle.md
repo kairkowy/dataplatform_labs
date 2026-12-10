@@ -22,7 +22,7 @@ sqlplus -L '/ as sysdba' @sql/00-preflight.sql
 
 ## 2. 아웃바운드 HTTPS용 Wallet
 
-DB 서버에서 [DNS·TLS 확인](private-dns.md)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
+DB서버 VM에서 [DNS·TLS 확인](private-dns.md)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
 
 ```bash
 source scripts/common.sh
@@ -59,7 +59,7 @@ sqlplus -L '/ as sysdba' @sql/01-dba.sql "$PDB" "$WALLET_DIR" "$POLARIS_HOST" "$
 
 현재 PoC PDB에서는 `DATA_PUMP_DIR` 객체가 이미 존재한다. 실습의 두 뷰는 `ICEBERG_LAB_LOG`를 사용한다. 기본 디렉터리를 참조하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`도 사용할 때는 DBA가 다음 순서로 적용한다. 이 권한의 범위는 해당 디렉터리의 파일 전체이므로 기존 덤프·로그의 용도를 먼저 확인한다. [Oracle의 DBMS_CLOUD 사용자 권한 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/grant-minimal-privileges-user-role-use-dbms_cloud.html)
 
-**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB 서버에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
+**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB서버 VM에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
 
 ```bash
 source scripts/common.sh
@@ -112,7 +112,7 @@ SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM XT_CLOUD_FILE;
 
 ## 4. Credential 생성과 카탈로그 마운트
 
-DB 호스트에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](../scripts/credentials.py)
+DB서버 VM에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](../scripts/credentials.py)
 
 ```bash
 source scripts/common.sh
@@ -135,7 +135,7 @@ sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/03-read-iceberg.sql
 
 ## 6. 객체 파일 연결과 Oracle 뷰
 
-Polaris 서버의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
+Polaris VM의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
 
 ```bash
 source scripts/common.sh

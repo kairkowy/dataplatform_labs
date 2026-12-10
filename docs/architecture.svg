@@ -7,7 +7,7 @@
 <text x="35" y="50" class="title" >폐쇄망 Oracle 26ai와 Native Iceberg</text>
 <text x="36" y="82" class="subtitle" >서비스 VM 3대와 참조 VM 1대  |  DNS 질의, 카탈로그 조회, 객체 읽기의 네트워크 경로</text>
 <rect x="35" y="127" width="330" height="240" rx="14" fill="#ffffff" stroke="#b4c5cd" stroke-width="1.5"/>
-<text x="55" y="163" class="head" >db-26-2 · Oracle DB</text>
+<text x="55" y="163" class="head" >DB서버 VM · Oracle DB</text>
 <text x="55" y="194" class="code" >db.lake.test  ·  10.20.0.10</text>
 <text x="55" y="235" class="body" >DBMS_SHARE  ·  OAuth 갱신</text>
 <text x="55" y="268" class="body" >DBMS_CATALOG  ·  스냅샷 조회</text>
@@ -15,15 +15,15 @@
 <text x="55" y="339" class="small" >Oracle Wallet  ·  내부 CA 신뢰</text>
 <rect x="690" y="98" width="449" height="308" rx="18" fill="#f1f7fb" stroke="#567494" stroke-width="2" stroke-dasharray="6 4"/>
 <rect x="702" y="107" width="425" height="115" rx="14" fill="#eaf6f3" stroke="#98c3b9" stroke-width="1.5"/>
-<text x="723" y="141" class="head" >aiagent · 사설 DNS</text>
+<text x="723" y="141" class="head" >Polaris VM · 사설 DNS</text>
 <text x="723" y="171" class="code" >dns.lake.test  ·  10.20.0.53:53</text>
 <text x="723" y="199" class="body" >dnsmasq  ·  버킷 및 서비스 A 레코드</text>
 <rect x="702" y="276" width="425" height="119" rx="14" fill="#edf2fa" stroke="#a9bbd9" stroke-width="1.5"/>
-<text x="723" y="309" class="head" >aiagent · Apache Polaris</text>
+<text x="723" y="309" class="head" >Polaris VM · Apache Polaris</text>
 <text x="723" y="338" class="code" >polaris.lake.test  ·  10.20.0.53:443</text>
 <text x="723" y="369" class="body" >Apache Polaris  ·  OAuth / Iceberg REST</text>
 <rect x="702" y="455" width="425" height="121" rx="14" fill="#fbf1e6" stroke="#d9bca0" stroke-width="1.5"/>
-<text x="723" y="489" class="head" >ai-platform · MinIO</text>
+<text x="723" y="489" class="head" >Object storage VM · MinIO</text>
 <text x="723" y="518" class="code" >minio.lake.test  ·  10.20.0.20:443</text>
 <text x="723" y="549" class="body" >S3 호환 저장소  ·  JSON / Avro / Parquet</text>
 <path d="M365 179 H470 V155 H698" fill="none" stroke="#217a78" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#dns)"/>
@@ -55,6 +55,6 @@
 <path d="M51 868 H1110" stroke="#e1e7e7"/>
 <text x="52" y="900" class="label" >Iceberg 저장 위치</text>
 <text x="226" y="900" class="uri" >s3://iceberg-lab/iceberg/NATIVE_POC/ACCESS_TEST/</text>
-<text x="36" y="957" class="body" >서비스 VM 3대  ·  db-26-2 / aiagent / ai-platform      |      네 번째 VM은 참조용이며 조회 경로 밖에 있다.</text>
+<text x="36" y="957" class="body" >서비스 VM 3대  ·  DB서버 VM / Polaris VM / Object storage VM      |      네 번째 VM은 참조용이며 조회 경로 밖에 있다.</text>
 <text x="36" y="988" class="small" >두 버킷 이름은 같은 MinIO IP로 해석된다. HTTPS 요청의 호스트명과 객체 경로는 유지된다.</text>
 </svg>
