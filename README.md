@@ -1,3 +1,5 @@
+이 문서는 Oracle 26ai의 DBMS_CATALOG, DBMS_CLOUD 기능을 이용하여 Iceberg catalog와 Object Staoage의 파일을 연결하는 파이프라인 구성에 필요한 예제를 다룹니다
+
 # 폐쇄망 Oracle 26ai와 MinIO Iceberg 구축 가이드
 
 Oracle DB, 사설 DNS, Apache Polaris, MinIO를 **세 대의 Linux VM**에 구축하는 실습이다. 완료하면 Oracle에서 `NATIVE_POC.ACCESS_TEST`의 현재 스냅샷을 조회하고, Iceberg 테이블과 Parquet 파일을 각각 Oracle 뷰로 읽을 수 있다. 모든 명령은 별도 표시가 없으면 **해당 호스트의 저장소 루트에서 Bash로** 실행한다.
