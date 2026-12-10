@@ -1,0 +1,7 @@
+config/lab.env
+__pycache__/
+.venv/
+*.key
+*.p12
+*.sso
+*.log
