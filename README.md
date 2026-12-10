@@ -11,11 +11,11 @@ Oracle에서 현재 Iceberg 스냅샷을 조회하고, Iceberg 테이블과 개�
 | 새 환경 구축 | [서버와 포트](#topology) → [0. 오프라인 준비](#prepare) → [1. 사설 DNS](#dns) → [2. TLS](#tls) → [3. MinIO](#minio) → [4. Polaris](#polaris) → [5. 예제 데이터](#seed) | 두 버킷 이름이 같은 사설 IP로 해석되고 작성기가 `METADATA`와 `PARQUET_URI`를 출력한다. |
 | Oracle 구성 및 조회 | [6. DBA 설정](#oracle) → [7. 카탈로그·파일 조회](#queries) → [8. 결과 확인](#result) | 직접 로그인한 `IBG_POC`에서 두 뷰가 각각 5행·합계 1500을 반환한다. |
 | 이미 구축된 VM 운영 | [실제 서비스 시작·중지·재시작](#operations) | VM별 서비스 상태와 재기동 후 조회 결과를 확인한다. |
-| 오류 진단 또는 예제 코드 확인 | [증상별 점검](#troubleshooting) · [설정·스크립트·SQL 전체 원문](#sources) | 실패한 단계의 확인 명령과 사용한 파일을 같은 페이지에서 대조한다. |
+| 오류 진단 또는 예제 코드 확인 | [증상별 점검](#troubleshooting) · [파일별 코드 위치](#sources) | 실패한 단계의 확인 명령과 사용한 파일을 같은 페이지에서 대조한다. |
 
 역할별로 필요한 절차만 볼 때는 [DNS 구축·진단](docs/private-dns.md)과 [Oracle DBA·IBG_POC 작업](docs/oracle.md)을 사용한다. 실제 배치에서 관측한 DNS·HTTPS·SQL 결과는 [검증 기록](docs/verification.md#current)에 있다.
 
-아래 도메인과 IP는 배포 예시다. 별도 표시가 없으면 명령은 해당 VM의 저장소 루트에서 Bash로 실행한다.
+아래 도메인과 IP는 배포 예시다. 각 단계의 실행 명령 아래에서 해당 스크립트와 SQL 원문을 바로 읽을 수 있다. 별도 표시가 없으면 명령은 해당 VM의 저장소 루트에서 Bash로 실행한다.
 
 <a id="topology"></a>
 
@@ -76,7 +76,59 @@ printf 'Polaris=%s  MinIO=%s  bucket=%s  regional=%s\n' "$POLARIS_HOST" "$MINIO_
 
 `DB_SERVICE`는 PDB에 등록된 서비스명이다. 예제 리전은 `us-east-1`이다. 실습용 비밀번호는 각 실행 프롬프트에 입력하고 다음 단계에서 같은 계정의 값을 사용한다. 서버 서비스용 파일은 `/etc/iceberg-lab`에 root 전용으로 저장한다.
 
-[공통 설정 파일과 Bash 함수](#src-env)
+<a id="src-env"></a>
+
+<a id="code-lab-env"></a>
+
+### 세 서비스 VM에 공통으로 배포할 설정 · `config/lab.env.example`
+
+```bash
+# Copy to config/lab.env on each host. POSIX shell syntax. Non-secret values only.
+DB_IP=10.20.0.10
+DNS_IP=10.20.0.53
+POLARIS_IP=10.20.0.53
+MINIO_IP=10.20.0.20
+DB_HOST=db.lake.test
+DNS_HOST=dns.lake.test
+POLARIS_HOST=polaris.lake.test
+MINIO_HOST=minio.lake.test
+BUCKET=iceberg-lab
+REGION=us-east-1
+PDB=ORCLPDB2
+DB_SERVICE=orclpdb2.lake.test
+DB_PORT=1521
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+WALLET_DIR=/opt/oracle/wallets/iceberg
+DB_LOG_DIR=/opt/oracle/iceberg/external-logs
+CA_FILE=/etc/iceberg-lab/ca.pem
+```
+
+<a id="code-common"></a>
+
+### 실행 스크립트가 함께 사용하는 환경 설정 · `scripts/common.sh`
+
+```bash
+# Source from the Bash scripts in this directory.
+if [[ $- != *i* ]]; then set -euo pipefail; fi
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+set -a
+source "$ROOT/config/lab.env"
+set +a
+export GLOBAL_HOST="$BUCKET.s3.amazonaws.com" REGIONAL_HOST="$BUCKET.s3.$REGION.amazonaws.com"
+export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1},$POLARIS_HOST,$MINIO_HOST,$GLOBAL_HOST,$REGIONAL_HOST,$DB_HOST"
+export no_proxy="$NO_PROXY"
+die() { echo "$*" >&2; exit 1; }
+need_root() { [[ $EUID == 0 ]] || die 'Run with sudo'; }
+local_ip() { ip -4 -o address show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$1" || die "This host does not own $1"; }
+account() { id "$1" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /sbin/nologin "$1"; }
+secret() {
+    local value
+    read -rsp "$1: " value </dev/tty
+    echo >&2
+    [[ $value =~ ^[A-Za-z0-9._~+=/-]{8,}$ ]] || die 'Use 8+ characters from A-Z a-z 0-9 . _ ~ + = / - for this lab secret.'
+    printf '%s' "$value"
+}
+```
 
 <a id="dns"></a>
 
@@ -146,504 +198,11 @@ host-record=iceberg-lab.s3.amazonaws.com,10.20.0.20
 host-record=iceberg-lab.s3.us-east-1.amazonaws.com,10.20.0.20
 ```
 
-### 1-2. DB서버 VM·Object storage VM의 기본 리졸버와 Polaris VM의 서비스 리졸버
-
-DB서버 VM과 Object storage VM은 아래 명령으로 기본 리졸버를 지정한다. Polaris VM의 Polaris JVM과 복구 유닛은 서비스 전용 resolv.conf로 같은 사설 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다.
-
-DB서버 VM과 Object storage VM에서 다음을 실행한다. MinIO 서버의 관리 도구는 로컬 서비스의 인증서 이름을 사용한다. 다른 업무용 내부 이름도 필요한 환경에서는 전환 전에 사설 DNS에 그 이름을 준비한다.
-
-```bash
-source scripts/common.sh
-nmcli -t -f DEVICE,CONNECTION device
-# 바로 위에서 확인한 NIC로 바꾼다.
-NIC=enp0s5
-dig @"$DNS_IP" +tcp +short "$REGIONAL_HOST" A
-sudo bash scripts/resolver.sh "$NIC"
-cat /etc/resolv.conf
-getent ahostsv4 "$POLARIS_HOST"
-```
-
-리졸버 설정 후 **DB서버 VM**에서 두 이름을 각각 확인한다. `dig`는 지정한 사설 DNS의 응답을, `getent`는 DB 호스트가 사용하는 기본 이름 해석 결과를 보여 준다.
-
-```bash
-source scripts/common.sh
-for host in "$GLOBAL_HOST" "$REGIONAL_HOST"; do
-    dns_ip=$(dig @"$DNS_IP" +tcp +short "$host" A | sort -u)
-    os_ip=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
-    printf '%s  DNS=%s  OS=%s\n' "$host" "$dns_ip" "$os_ip"
-done
-```
-
-예제 설정의 기대 출력은 다음과 같다. 두 줄 모두 DNS와 OS의 값이 `MINIO_IP`와 같아야 한다.
-
-```text
-iceberg-lab.s3.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
-iceberg-lab.s3.us-east-1.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
-```
-
-DB의 유효 설정 예시는 다음과 같다.
-
-```conf
-nameserver 10.20.0.53
-options use-vc timeout:2 attempts:1
-```
-
-`use-vc`는 이 실습의 glibc 조회를 TCP 53으로 보낸다. 일반 UDP 클라이언트를 지원하려면 해당 출발지에서 UDP 53도 허용하고 `dig @"$DNS_IP" "$REGIONAL_HOST" A`로 검증한다. DNS 포워더·OCI DNS·공용 리졸버는 이 데이터 경로에 필요하지 않다.
-
-`dig @서버`만 성공하면 운영체제의 기본 리졸버는 아직 검증되지 않은 것이다. `nmcli device show`, `NetworkManager --print-config`, `readlink -f /etc/resolv.conf`로 관리 주체를 확인한다. `dns=none`으로 설정된 **전용 실습 이미지**에서는 다음 설정을 넣고 NetworkManager 구성을 다시 읽은 뒤 같은 resolver 스크립트를 반복한다. systemd-resolved를 쓰는 기존 인프라는 해당 관리 방식에서 같은 정책을 설정한다.
-
-```ini
-# /etc/NetworkManager/conf.d/99-iceberg-dns.conf
-[main]
-dns=default
-rc-manager=file
-```
-
-```bash
-sudo nmcli general reload conf
-sudo bash scripts/resolver.sh "$NIC"
-```
-
-[DNS 설치·리졸버 스크립트](#src-network)
-
-<a id="tls"></a>
-
-## 2. MinIO·Polaris 서버 인증서 발급
-
-다음 명령은 각 서버에 개인 키와 CSR을 생성한다. `minio`와 `polaris`는 **각각 자기 서버**에서 실행한다.
-
-```bash
-# Object storage VM
-sudo bash scripts/tls-csr.sh minio
-# Polaris VM
-sudo bash scripts/tls-csr.sh polaris
-```
-
-각각의 `/etc/iceberg-lab/tls/server.csr`을 내부 CA에 제출한다. MinIO 인증서에는 내부 MinIO 이름과 두 버킷 이름, Polaris 인증서에는 Polaris 이름이 SAN에 있어야 한다. 서버 인증 용도(serverAuth)로 발급한다.
-
-- 각 서버에 해당 공개 서버 인증서와 필요한 중간 체인을 `/etc/iceberg-lab/tls/public.crt`로 설치한다. 개인 키는 생성한 서버에 둔다.
-- DB·MinIO·Polaris에 신뢰할 CA를 `CA_FILE` 경로로 설치한다. 예제 경로는 `/etc/iceberg-lab/ca.pem`이다. 아래는 내부 CA 하나가 직접 발급하는 실습 예다. 체인 구성에서는 루트와 중간 CA를 각각 올바른 신뢰 저장소에 넣는다.
-- Polaris와 MinIO에서 아래 명령으로 내부 CA를 OS 신뢰 저장소에 넣는다. Polaris의 JDK가 별도 저장소를 쓰는 환경에서는 같은 CA를 JDK에도 넣는다.
-
-```bash
-source scripts/common.sh
-sudo install -D -m 0644 /srv/offline/lake-ca.pem "$CA_FILE"
-sudo install -m 0644 "$CA_FILE" /etc/pki/ca-trust/source/anchors/lake-ca.pem
-sudo update-ca-trust
-# Polaris VM의 실제 JDK로 확인한다. 없으면 내부 CA를 등록한다.
-"$JAVA_HOME/bin/keytool" -list -cacerts
-# 별도 JDK 저장소일 때만 실행. 프롬프트에서 저장소 암호와 인증서 지문을 확인한다.
-sudo "$JAVA_HOME/bin/keytool" -importcert -cacerts -alias lake-internal-ca -file "$CA_FILE"
-```
-
-DB서버 VM에도 첫 번째 `install -D` 명령으로 CA 파일을 둔다. Oracle 패키지가 쓰는 Wallet은 6단계에서 구성한다.
-
-[TLS 인증서 요청 스크립트](#src-network)
-
-<a id="minio"></a>
-
-## 3. Object storage VM에 MinIO와 버킷 구성
-
-아래 명령은 Object storage VM에서 실행한다. 오프라인 반입 경로는 `/srv/offline`이다. 볼륨을 별도로 쓰면 먼저 `/srv/minio/iceberg`에 마운트한다.
-
-```bash
-source scripts/common.sh
-sudo install -m 0755 /srv/offline/minio /usr/local/bin/minio
-sudo install -m 0755 /srv/offline/mc /usr/local/bin/mc
-sudo bash scripts/services.sh minio
-curl --fail --cacert "$CA_FILE" "https://$MINIO_HOST/minio/health/ready"
-sudo bash scripts/storage.sh
-```
-
-`services.sh`는 MinIO를 사설 IP의 443에 바인딩하고 `MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com`과 `MINIO_SITE_REGION=us-east-1`을 설정한다. `storage.sh`는 `iceberg-lab` 버킷을 만들고 다음 계정을 구성한다.
-
-| 계정 | 다음에 입력할 곳 | 범위 |
-| --- | --- | --- |
-| `lab-admin` (MinIO) | MinIO 초기 구성 | MinIO 관리자 |
-| `lake-writer` | Polaris 서비스·5행 작성기 | 해당 버킷 탐색과 `iceberg/` 아래 읽기·쓰기 |
-| `lake-reader` | Oracle `MINIO_READ_CRED` | 버킷 리전·목록 확인과 `iceberg/` 객체 읽기 |
-
-[MinIO 서비스·버킷 구성 스크립트](#src-services)
-
-<a id="polaris"></a>
-
-## 4. Polaris VM에 카탈로그 서비스 구성
-
-Oracle Linux 8(x86_64)이 설치된 Polaris VM에서 Java 21로 Polaris 1.6.0을 실행했다. CA 등록 도구인 keytool을 포함하는 JDK 또는 런타임을 설치하고 `JAVA_HOME`을 실제 경로에 맞춘다. tgz의 최상위 디렉터리를 확인한 뒤 **`/opt/polaris/bin/server`가 실행 가능한 위치**에 배포본 전체를 푼다. 아래는 최상위 디렉터리가 하나인 배포본 예다.
-
-```bash
-source scripts/common.sh
-tar -tf /srv/offline/polaris-bin.tgz | head
-sudo install -d /opt/polaris
-sudo tar -xf /srv/offline/polaris-bin.tgz --strip-components=1 -C /opt/polaris
-test -x /opt/polaris/bin/server
-sudo bash scripts/services.sh polaris
-pid=$(systemctl show iceberg-polaris -p MainPID --value)
-sudo nsenter -t "$pid" -m -r -- getent ahostsv4 "$MINIO_HOST"
-sudo nsenter -t "$pid" -m -r -- curl --cacert "$CA_FILE" -sS -o /dev/null -w '%{http_code}\n' "https://$POLARIS_HOST/api/catalog/v1/config"
-```
-
-JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 이때 입력하는 **Polaris `lab-admin` OAuth secret**과 MinIO 관리자 암호는 별개다. 스크립트는 서비스에 Java 21, Polaris VM 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다.
-
-이 실습은 단일 노드 MinIO와 Polaris의 `in-memory` 메타스토어를 사용한다. **Polaris가 재시작하면 카탈로그 등록이 사라진다.** 데이터가 남은 창고에서 시드 스크립트를 다시 실행하기 전에 권위 있는 기존 metadata URI로 테이블을 재등록한다. 아래 실습은 새 창고용이다. 운영 배포에서는 영속 메타스토어, 백업, 읽기 전용 Polaris principal을 준비한다. [Apache Polaris](https://polaris.apache.org/releases/1.6.0/) · [JDBC 메타스토어 예제](https://polaris.apache.org/guides/jdbc/)
-
-<a id="transport"></a>
-
-### 4-1. 두 HTTPS 서비스의 DNS와 인증서 검증
-
-DB서버 VM에서 실행한다. 이 시점에는 2단계의 인증서와 3·4단계의 HTTPS 서비스가 모두 준비되어 있어야 한다.
-
-```bash
-bash scripts/check-dns-tls.sh
-```
-
-이 스크립트는 네 이름 모두에 대해 DNS 서버의 TCP 응답, OS 조회 결과, 예시 설정의 기대 IP를 비교하고 같은 이름의 `/etc/hosts` 항목도 확인한다. 이어 서버마다 CA 체인과 TLS 이름을 확인한다.
-
-[Polaris 서비스 스크립트](#shared-service-script) · [DNS·TLS 점검 스크립트](#src-network)
-
-<a id="seed"></a>
-
-## 5. Iceberg 데이터 5행 생성
-
-Polaris VM에서 작성기를 실행한다. 예제는 REST 관리 API로 `native_catalog`를 구성하고 PyIceberg로 `NATIVE_POC.ACCESS_TEST` 테이블을 만든다. REST용 Bearer와 스토리지용 S3 자격 증명은 별도로 전달한다. `endpointInternal=https://minio.lake.test`를 설정하며 Oracle에 공개할 별도 S3 endpoint는 생략한다.
-
-```bash
-source scripts/common.sh
-pid=$(systemctl show iceberg-polaris -p MainPID --value)
-repo=$PWD
-sudo nsenter -t "$pid" -m -r --wd="$repo" -- sudo -u "$(id -un)" -H bash
-# 새 셸에서 다음을 실행한다.
-source scripts/common.sh
-python3.11 -m venv ~/.venvs/iceberg-writer
-source ~/.venvs/iceberg-writer/bin/activate
-python -m pip install --no-index --find-links=/srv/offline/wheels 'pyiceberg[pyarrow]==0.12.0' 'pyarrow==26.0.1' requests
-export AWS_CA_BUNDLE="$CA_FILE" SSL_CERT_FILE="$CA_FILE"
-python scripts/seed.py
-```
-
-성공하면 `SNAPSHOT`, `METADATA`, `PARQUET_URI`가 출력된다. **`PARQUET_URI`는 Oracle 실습에, `METADATA`의 S3 URI는 고정 데이터셋 복구에 사용하므로 보관한다.** 같은 표에 데이터가 있으면 작성기가 내용을 비교한다. 테이블 등록이 사라졌는데 저장소에 데이터가 남아 있으면 신규 생성을 중단한다. 이 5행 실습의 메모리 카탈로그를 복구하려면, 기존 커밋에서 보관한 URI를 사용한다. [5행 생성기](scripts/seed.py) · [PyIceberg 테이블 작성 API](https://py.iceberg.apache.org/api/)
-
-```bash
-read -rp 'Committed METADATA s3:// URI: ' metadata_uri
-python scripts/seed.py --register "$metadata_uri"
-```
-
-[예제 데이터 작성기](#src-services)
-
-<a id="oracle"></a>
-
-## 6. DBA가 구성할 Oracle 패키지·Wallet·권한
-
-Bash 예제는 저장소 루트에서 Oracle 소프트웨어 소유자 계정으로 실행한다. SQL*Plus 예제는 DBA 작업과 애플리케이션 소유자 작업을 나눠 실행한다. PDB 서비스명은 `lsnrctl services`로 확인한 실제 값을 `config/lab.env`에 넣는다.
-
-### 6-1. 설치 상태 확인
-
-```bash
-source scripts/common.sh
-echo "$ORACLE_HOME $ORACLE_SID"
-lsnrctl services
-sqlplus -L '/ as sysdba' @sql/00-preflight.sql
-```
-
-`CDB$ROOT`와 대상 PDB에 `C##CLOUD$SERVICE.DBMS_CLOUD`, `C##ADP$SERVICE.DBMS_CATALOG`, `C##ADP$SERVICE.DBMS_SHARE`가 있고 패키지와 본문이 `VALID`여야 한다. 대상 PDB는 `READ WRITE`여야 한다. `DBMS_CATALOG`을 포함한 Data Studio 설치는 23.26.2부터 제공되며, 원 실습은 23.26.4에서 수행했다. [Oracle Data Studio 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/data-studio-family-packages.html)
-
-패키지가 빠진 **새 실습 CDB**에서는 Oracle Home에 포함된 스크립트를 사용한다. 아래 명령은 순서대로 `catclouduser.sql`, `dbms_cloud_install.sql`, `data_studio_install.sql`을 catcon으로 실행하며 각 단계의 로그를 확인한다. 이 설치는 CDB와 PDB들에 영향을 주므로 기존 DB에서는 해당 RU와 설치 범위를 DBA가 정한다. 이미 유효한 환경은 Wallet 단계로 간다. [Oracle DBMS_CLOUD 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/installing-dbms_cloud.html)
-
-```bash
-bash scripts/oracle-packages.sh
-sqlplus -L '/ as sysdba' @sql/00-preflight.sql
-```
-
-### 6-2. 아웃바운드 HTTPS용 Wallet
-
-DB서버 VM에서 [DNS·TLS 확인](#dns)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
-
-```bash
-source scripts/common.sh
-sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$WALLET_DIR"
-orapki wallet create -wallet "$WALLET_DIR" -auto_login
-orapki wallet add -wallet "$WALLET_DIR" -trusted_cert -cert "$CA_FILE"
-orapki wallet display -wallet "$WALLET_DIR" -summary
-```
-
-패스워드는 프롬프트에서 입력한다. 여러 CA를 사용하면 루트와 필요한 중간 CA의 공개 인증서를 파일별로 추가한다. 다음 단계가 `SSL_WALLET`에 지정하는 값은 서버 측 절대 경로다. 별도의 클라이언트 인증서를 사용하지 않는 이 실습에서는 CA 신뢰로 서버를 검증한다. [Oracle DBMS_CLOUD 구성 검증](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
-
-### 6-3. PDB 사용자와 루트·PDB 권한
-
-`SYSDBA`로 대상 PDB에 접속한다. 아래 `ORCLPDB2` 및 `USERS`를 실제 PDB·실습용 테이블스페이스 이름으로 바꾼다. **신규 사용자**일 때만 아래를 실행한다. SQL*Plus `PASSWORD`가 새 패스워드를 두 번 묻는다.
-
-```sql
-ALTER SESSION SET CONTAINER=ORCLPDB2;
-CREATE USER IBG_POC NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 100M ON USERS;
-PASSWORD IBG_POC
-EXIT
-```
-
-새 루트 세션에서 스크립트를 실행한다. Wallet 경로가 기존 값과 다르면 멈추므로 먼저 운영자가 올바른 경로를 확인한다.
-
-```bash
-source scripts/common.sh
-sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$DB_LOG_DIR"
-sqlplus -L '/ as sysdba' @sql/01-dba.sql "$PDB" "$WALLET_DIR" "$POLARIS_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST" "$DB_LOG_DIR"
-```
-
-스크립트는 루트의 `C##CLOUD$SERVICE`, PDB의 서비스 계정과 `IBG_POC`에 세 FQDN의 443 `HTTP` ACE를 구성한다. 전송은 HTTPS다. PDB 사용자에게 패키지 실행 및 테이블·뷰·갱신 작업 생성 권한을 준다. 외부 테이블의 `DEFAULT DIRECTORY`는 전용 `ICEBERG_LAB_LOG`로 지정한다. Oracle OS 계정의 디렉터리 쓰기 권한과 PDB 사용자의 `READ`, `WRITE`가 모두 필요하다. 이 RU에서는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`에 `logdir`를 지정해도 `DATA_PUMP_DIR` 확인에서 `ORA-06564`가 재현됐다. 7-3단계는 `DBMS_CLOUD.GET_OBJECT`로 객체를 읽고, 전용 디렉터리를 명시한 `ORGANIZATION EXTERNAL TYPE ORACLE_BIGDATA` DDL로 두 테이블을 만든다. 실제 PDB에서 이 경로를 검증했다. [Oracle 서비스 계정 ACE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/configure-dateabase-aces-for-dbms_cloud.html) · [DBMS_CLOUD 형식 옵션](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_cloud.html)
-
-기본 디렉터리를 사용하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE` 예제는 [DATA_PUMP_DIR 설정](#datapump)에서 실행한다.
-
-[Oracle 패키지·Wallet·ACE 구성 원문](#src-dba)
-
-<a id="queries"></a>
-
-## 7. IBG_POC로 카탈로그 마운트와 파일 조회
-
-이 단계는 DB서버 VM에서 대상 PDB의 `IBG_POC`로 직접 로그인해 실행한다. 5단계에서 기록한 `PARQUET_URI`를 준비한다.
-
-### 7-1. Credential 생성과 카탈로그 마운트
-
-DB서버 VM에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](scripts/credentials.py)
-
-```bash
-source scripts/common.sh
-python3 -m venv ~/.venvs/iceberg-oracle
-source ~/.venvs/iceberg-oracle/bin/activate
-python -m pip install --no-index --find-links=/srv/offline/wheels oracledb
-python3 scripts/credentials.py
-sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/02-mount.sql "$POLARIS_HOST" "$REGION"
-```
-
-SQL*Plus가 `IBG_POC` 패스워드를 묻는다. 마운트 이름은 `ICEBERG_LAB`, REST 엔드포인트는 `https://polaris.lake.test/api/catalog/v1/native_catalog`다. 결과에 `NATIVE_POC ACCESS_TEST`가 있어야 한다. 기존 마운트나 Credential 이름이 있으면 그 설정이 이 실습을 가리키는지 먼저 확인한다. [마운트 SQL](sql/02-mount.sql) · [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
-
-<a id="snapshot"></a>
-
-### 7-2. Iceberg의 현재 스냅샷을 SQL로 조회
-
-PDB에서 `IBG_POC`로 다음 SQL을 실행하면 Polaris가 가리키는 현재 스냅샷과 Oracle이 사용할 메타데이터 URL을 함께 볼 수 있다. URL의 호스트가 1단계에서 확인한 리전 버킷 이름인지 대조한다.
-
-```sql
-SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri,
-       JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id
-FROM TABLE(DBMS_CATALOG.GET_TABLES(
-  catalog_name => 'ICEBERG_LAB', schema_name => 'NATIVE_POC',
-  table_name => 'ACCESS_TEST', column_flags => 8));
-```
-
-DB서버 VM의 셸에서 아래 스크립트를 실행하면 생성한 SELECT로 실제 행과 집계까지 읽는다.
-
-```bash
-sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/03-read-iceberg.sql
-```
-
-`GET_TABLES`에서 메타데이터 HTTPS URI와 스냅샷 ID를 읽고, `GENERATE_TABLE_SELECT`가 반환한 SQL을 열어 행과 집계를 출력한다. 이 SQL은 실제 파일을 읽는다. 테이블 목록이나 생성된 SQL 텍스트만 조회한 상태와 구분해 판정한다. 직접 비밀번호 로그인에서 `SESSION_USER=IBG_POC`, `PROXY_USER IS NULL`을 확인한다. [실행 SQL](sql/03-read-iceberg.sql)
-
-<a id="views"></a>
-
-### 7-3. 객체 파일 연결과 Oracle 뷰
-
-Polaris VM의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
-
-```bash
-source scripts/common.sh
-read -rp 'PARQUET_URI from seed.py: ' parquet_uri
-sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/04-objects-and-views.sql "$REGIONAL_HOST" "$parquet_uri"
-```
-
-| 접근 방법 | 스크립트가 실행하는 작업 | 읽는 범위 |
-| --- | --- | --- |
-| 객체 내용 | `DBMS_CLOUD.GET_OBJECT`로 metadata JSON을 BLOB으로 읽고 크기·스냅샷 ID를 조회 | URI가 지정한 객체 하나 |
-| Iceberg 뷰 `V_ACCESS_TEST` | `GET_TABLES`의 현재 metadata URI로 `XT_ACCESS_ICEBERG`를 생성하고 그 위에 Oracle 뷰를 생성 | 그 메타데이터 버전이 참조하는 Iceberg 테이블 |
-| 파일 뷰 `V_ACCESS_FILE` | Parquet 한 개를 `XT_ACCESS_FILE`에 연결하고 뷰를 생성 | 지정한 파일 한 개 |
-
-```sql
-SELECT id, item_name, quantity, status FROM V_ACCESS_TEST ORDER BY id;
-SELECT status, COUNT(*) AS rows_read, SUM(quantity) AS quantity
-FROM V_ACCESS_TEST GROUP BY status ORDER BY status;
-SELECT COUNT(*) AS file_rows FROM V_ACCESS_FILE;
-```
-
-첫 번째 뷰의 기대값은 5행, 두 번째 쿼리는 `FAIL 2 / 800`, `PASS 3 / 700`이다. 파일 뷰는 지정한 파일에 있는 행만 반환한다. **새 Iceberg 커밋을 조회할 때는 7-2단계에서 SQL을 다시 생성한다.** 7-3단계의 Iceberg 외부 테이블은 생성 당시 metadata URI에 고정된다. 다른 버전을 게시하려면 새 이름으로 외부 테이블을 만들고 검증 후 뷰 대상을 바꾼다. 7-3단계는 새 이름에 한 번 실행하는 DDL이다. 일부 객체가 이미 있으면 `USER_OBJECTS`, `USER_EXTERNAL_TABLES`에서 확인하고 미완료 구문부터 진행한다. [객체·외부 테이블·뷰 SQL](sql/04-objects-and-views.sql) · [Oracle Iceberg 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-apache-iceberg.html) · [Oracle Parquet 외부 테이블](https://docs.oracle.com/en/database/oracle/oracle-database/26/lkhse/Query-Files-with-External-Tables.html)
-
-[마운트·객체 읽기·외부 테이블·뷰 SQL 원문](#src-sql)
-
-<a id="result"></a>
-
-## 8. 조회 결과와 장애 진단
-
-DB서버 VM에서 `IBG_POC`로 아래 SQL을 실행한다. 두 행의 `ROW_COUNT`가 모두 5이고 `TOTAL_QUANTITY`가 모두 1500이면 두 뷰가 예제 데이터를 읽은 것이다.
-
-```sql
-SELECT 'V_ACCESS_TEST' AS source_name, COUNT(*) AS row_count, SUM(quantity) AS total_quantity
-FROM v_access_test
-UNION ALL
-SELECT 'V_ACCESS_FILE', COUNT(*), SUM(quantity) FROM v_access_file;
-```
-
-7-2단계의 생성 SQL에서 기대하는 상세 행은 다음과 같다.
-
-| ID | ITEM_NAME | QUANTITY | STATUS |
-| ---: | --- | ---: | --- |
-| 1 | ENGINE | 100 | PASS |
-| 2 | SENSOR | 200 | PASS |
-| 3 | RADAR | 300 | FAIL |
-| 4 | ANTENNA | 400 | PASS |
-| 5 | CONTROL_UNIT | 500 | FAIL |
-
-**합격 기준은 5행, 수량 합계 1500, PASS 3건, FAIL 2건이다.** 2026-12-10 Polaris VM에 DNS와 Polaris를 함께 배치하고 Object storage VM의 구 Polaris를 중지한 뒤, 실제 `IBG_POC` 직접 로그인에서 이 값을 확인했다. 두 뷰도 각각 5행과 1500을 반환했고, 개별 서명 요청으로 metadata JSON, manifest list, manifest, Parquet를 모두 읽었다.
-
-실제 SQL 실행 구간에 MinIO는 DB서버 VM에서 버킷 호스트명으로 보낸 Parquet GET에 `200`, Polaris VM에서 내부 이름으로 보낸 메타데이터 GET에 `206`을 반환했다. [실제 배치 검증 기록](docs/verification.md#current)
-
-<a id="troubleshooting"></a>
-
-### 어느 단계에서 실패했는지 확인하기
-
-DNS 요청을 확인하려면 Polaris VM의 별도 터미널에서 다음 명령을 실행한 후 DB서버 VM에서 7단계 조회를 반복한다. 확인이 끝나면 `Ctrl+C`로 캡처를 종료한다.
-
-```bash
-source scripts/common.sh
-sudo tcpdump -n -i any "host $DB_IP and tcp port 53"
-```
-
-| 증상 | 다음 확인 |
-| --- | --- |
-| `dig +tcp` 시간 초과 | DB → DNS TCP 53, 사설 경로, dnsmasq listen-address |
-| `dig`는 사설 IP, `getent`는 다른 IP | 활성 리졸버, DHCP DNS, hosts 우선순위, 중복 A 레코드 |
-| 글로벌 이름은 성공하고 리전 이름은 실패 | 리전 A 레코드·인증서 SAN·MinIO 도메인·Oracle 443 ACE를 같은 이름으로 대조 |
-| DNS·TLS 성공, MinIO가 403과 요청 ID 반환 | MinIO에 도달했다. SigV4 리전, 읽기 키, 버킷·객체 정책을 점검 |
-| DNS 설정이 맞는데 Oracle만 `ORA-24247` | 루트와 대상 PDB의 ACL, 패키지 소유자와 실제 로그인 사용자를 확인 |
-| 카탈로그 목록은 보이지만 파일 조회 실패 | [현재 스냅샷 조회](#snapshot)에서 반환한 리전 URL로 `DBMS_CLOUD.GET_OBJECT`를 확인하고 같은 시각의 MinIO 요청 호스트·상태 코드와 대조 |
-| 외부 테이블 생성에서 `ORA-06564` | [객체와 뷰](#views)의 로그 디렉터리와 권한 확인. 기본 디렉터리를 참조하는 방식은 [DATA_PUMP_DIR 설정](#datapump) 확인 |
-
-<a id="datapump"></a>
-
-## 선택 구성 · DATA_PUMP_DIR을 사용하는 DBMS_CLOUD 경로
-
-현재 PoC PDB에서는 `DATA_PUMP_DIR` 객체가 이미 존재한다. 실습의 두 뷰는 `ICEBERG_LAB_LOG`를 사용한다. 기본 디렉터리를 참조하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`도 사용할 때는 DBA가 다음 순서로 적용한다. 이 권한의 범위는 해당 디렉터리의 파일 전체이므로 기존 덤프·로그의 용도를 먼저 확인한다. [Oracle의 DBMS_CLOUD 사용자 권한 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/grant-minimal-privileges-user-role-use-dbms_cloud.html)
-
-**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB서버 VM에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
-
-```bash
-source scripts/common.sh
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" CHECK -
-# 위 출력의 절대 경로를 입력하고 Oracle OS 계정으로 확인한다.
-read -rp 'DATA_PUMP_DIR physical path: ' dp_path
-test -d "$dp_path" && test -r "$dp_path" && test -w "$dp_path" && test -x "$dp_path" && echo 'OS access OK'
-```
-
-**2. 객체가 있으면 기존 경로에 권한을 부여한다.** `GRANT_EXISTING`은 대상 PDB에서 아래 DDL을 실행한다. 마지막 조회에 `IBG_POC READ`, `IBG_POC WRITE`가 나오면 완료다.
-
-```bash
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" GRANT_EXISTING -
-```
-
-```sql
-GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
-```
-
-**3. 객체가 실제로 누락된 신규 실습 PDB에서만 생성한다.** Oracle은 일반적으로 PDB별 기본 Data Pump 경로를 제공한다. DBA가 누락 사유를 확인하고 신규 경로를 지정한 경우에 다음을 실행한다. OS 디렉터리를 먼저 만들고, 그 다음 Oracle 디렉터리 객체를 생성한다. 기존 객체가 발견되면 이 모드는 중단한다. [Oracle CREATE DIRECTORY](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/CREATE-DIRECTORY.html) · [Oracle Data Pump의 파일 위치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle-data-pump-overview.html)
-
-```bash
-dp_path="/opt/oracle/iceberg/dpdump/$PDB"
-sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$dp_path"
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" CREATE_AND_GRANT "$dp_path"
-```
-
-예시 PDB 이름을 `ORCLPDB2`로 두면 실행되는 DDL은 다음과 같다.
-
-```sql
-CREATE DIRECTORY DATA_PUMP_DIR AS '/opt/oracle/iceberg/dpdump/ORCLPDB2';
-GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
-```
-
-[DATA_PUMP_DIR 확인·생성·권한 부여 스크립트](sql/05-data-pump-dir.sql)
-
-기본 디렉터리 사용 권한을 부여한 환경에서는 `IBG_POC`로 다시 로그인해 다음 패키지 방식도 시험할 수 있다. SQL*Plus가 `parquet_uri`를 물으면 [5단계](#seed)에서 출력한 실제 HTTPS 파일 URI를 입력한다. `XT_CLOUD_FILE`은 이 예제 전용 신규 이름이다. 실제 PoC에서 상시 설치한 두 뷰는 7-3단계에서 지정한 전용 디렉터리를 사용한다. [Oracle의 Parquet 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-files.html)
-
-```sql
-BEGIN
-  DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
-    table_name      => 'XT_CLOUD_FILE',
-    credential_name => 'MINIO_READ_CRED',
-    file_uri_list   => '&parquet_uri',
-    format          => '{"type":"parquet"}');
-END;
-/
-SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM XT_CLOUD_FILE;
-```
-
-[DATA_PUMP_DIR DDL 원문](#src-dba)
-
-<a id="sources"></a>
-
-## 설정·스크립트·SQL 전체 원문
-
-아래 파일은 이 페이지에서 사용한 저장소 원본과 내용이 같다. 파일별 실행 위치와 순서는 위 구축 단계를 따른다.
-
-[공통 설정](#src-env) · [사설 DNS와 인증서](#src-network) · [MinIO·Polaris와 예제 데이터](#src-services) · [Oracle 패키지·권한·디렉터리](#src-dba) · [Credential·카탈로그·파일·뷰](#src-sql)
-
-<a id="src-env"></a>
-
-### 공통 설정
-
-<details open>
-<summary>세 서비스 VM에 공통으로 배포할 설정 · <code>config/lab.env.example</code></summary>
-
-```bash
-# Copy to config/lab.env on each host. POSIX shell syntax. Non-secret values only.
-DB_IP=10.20.0.10
-DNS_IP=10.20.0.53
-POLARIS_IP=10.20.0.53
-MINIO_IP=10.20.0.20
-DB_HOST=db.lake.test
-DNS_HOST=dns.lake.test
-POLARIS_HOST=polaris.lake.test
-MINIO_HOST=minio.lake.test
-BUCKET=iceberg-lab
-REGION=us-east-1
-PDB=ORCLPDB2
-DB_SERVICE=orclpdb2.lake.test
-DB_PORT=1521
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk
-WALLET_DIR=/opt/oracle/wallets/iceberg
-DB_LOG_DIR=/opt/oracle/iceberg/external-logs
-CA_FILE=/etc/iceberg-lab/ca.pem
-```
-
-</details>
-
-<details open>
-<summary>실행 스크립트가 함께 사용하는 환경 설정 · <code>scripts/common.sh</code></summary>
-
-```bash
-# Source from the Bash scripts in this directory.
-if [[ $- != *i* ]]; then set -euo pipefail; fi
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-set -a
-source "$ROOT/config/lab.env"
-set +a
-export GLOBAL_HOST="$BUCKET.s3.amazonaws.com" REGIONAL_HOST="$BUCKET.s3.$REGION.amazonaws.com"
-export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1},$POLARIS_HOST,$MINIO_HOST,$GLOBAL_HOST,$REGIONAL_HOST,$DB_HOST"
-export no_proxy="$NO_PROXY"
-die() { echo "$*" >&2; exit 1; }
-need_root() { [[ $EUID == 0 ]] || die 'Run with sudo'; }
-local_ip() { ip -4 -o address show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$1" || die "This host does not own $1"; }
-account() { id "$1" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /sbin/nologin "$1"; }
-secret() {
-    local value
-    read -rsp "$1: " value </dev/tty
-    echo >&2
-    [[ $value =~ ^[A-Za-z0-9._~+=/-]{8,}$ ]] || die 'Use 8+ characters from A-Z a-z 0-9 . _ ~ + = / - for this lab secret.'
-    printf '%s' "$value"
-}
-```
-
-</details>
-
 <a id="src-network"></a>
 
-### 사설 DNS와 인증서
+<a id="code-dns"></a>
 
-<details open>
-<summary>DNS 설치·레코드·접근 제어·부팅 설정 전체 · <code>scripts/dns.sh</code></summary>
+#### DNS 설치·레코드·접근 제어·부팅 설정 전체 · `scripts/dns.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -729,10 +288,67 @@ done
 die 'DNS did not return the expected bucket A record'
 ```
 
-</details>
+### 1-2. DB서버 VM·Object storage VM의 기본 리졸버와 Polaris VM의 서비스 리졸버
 
-<details open>
-<summary>각 클라이언트 VM의 리졸버 전환 스크립트 · <code>scripts/resolver.sh</code></summary>
+DB서버 VM과 Object storage VM은 아래 명령으로 기본 리졸버를 지정한다. Polaris VM의 Polaris JVM과 복구 유닛은 서비스 전용 resolv.conf로 같은 사설 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다.
+
+DB서버 VM과 Object storage VM에서 다음을 실행한다. MinIO 서버의 관리 도구는 로컬 서비스의 인증서 이름을 사용한다. 다른 업무용 내부 이름도 필요한 환경에서는 전환 전에 사설 DNS에 그 이름을 준비한다.
+
+```bash
+source scripts/common.sh
+nmcli -t -f DEVICE,CONNECTION device
+# 바로 위에서 확인한 NIC로 바꾼다.
+NIC=enp0s5
+dig @"$DNS_IP" +tcp +short "$REGIONAL_HOST" A
+sudo bash scripts/resolver.sh "$NIC"
+cat /etc/resolv.conf
+getent ahostsv4 "$POLARIS_HOST"
+```
+
+리졸버 설정 후 **DB서버 VM**에서 두 이름을 각각 확인한다. `dig`는 지정한 사설 DNS의 응답을, `getent`는 DB 호스트가 사용하는 기본 이름 해석 결과를 보여 준다.
+
+```bash
+source scripts/common.sh
+for host in "$GLOBAL_HOST" "$REGIONAL_HOST"; do
+    dns_ip=$(dig @"$DNS_IP" +tcp +short "$host" A | sort -u)
+    os_ip=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
+    printf '%s  DNS=%s  OS=%s\n' "$host" "$dns_ip" "$os_ip"
+done
+```
+
+예제 설정의 기대 출력은 다음과 같다. 두 줄 모두 DNS와 OS의 값이 `MINIO_IP`와 같아야 한다.
+
+```text
+iceberg-lab.s3.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
+iceberg-lab.s3.us-east-1.amazonaws.com  DNS=10.20.0.20  OS=10.20.0.20
+```
+
+DB의 유효 설정 예시는 다음과 같다.
+
+```conf
+nameserver 10.20.0.53
+options use-vc timeout:2 attempts:1
+```
+
+`use-vc`는 이 실습의 glibc 조회를 TCP 53으로 보낸다. 일반 UDP 클라이언트를 지원하려면 해당 출발지에서 UDP 53도 허용하고 `dig @"$DNS_IP" "$REGIONAL_HOST" A`로 검증한다. DNS 포워더·OCI DNS·공용 리졸버는 이 데이터 경로에 필요하지 않다.
+
+`dig @서버`만 성공하면 운영체제의 기본 리졸버는 아직 검증되지 않은 것이다. `nmcli device show`, `NetworkManager --print-config`, `readlink -f /etc/resolv.conf`로 관리 주체를 확인한다. `dns=none`으로 설정된 **전용 실습 이미지**에서는 다음 설정을 넣고 NetworkManager 구성을 다시 읽은 뒤 같은 resolver 스크립트를 반복한다. systemd-resolved를 쓰는 기존 인프라는 해당 관리 방식에서 같은 정책을 설정한다.
+
+```ini
+# /etc/NetworkManager/conf.d/99-iceberg-dns.conf
+[main]
+dns=default
+rc-manager=file
+```
+
+```bash
+sudo nmcli general reload conf
+sudo bash scripts/resolver.sh "$NIC"
+```
+
+<a id="code-resolver"></a>
+
+#### 각 클라이언트 VM의 리졸버 전환 스크립트 · `scripts/resolver.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -758,10 +374,41 @@ for host in "$GLOBAL_HOST" "$REGIONAL_HOST" "$MINIO_HOST" "$POLARIS_HOST"; do
 done
 ```
 
-</details>
+<a id="tls"></a>
 
-<details open>
-<summary>각 서비스의 인증서 요청과 SAN 생성 · <code>scripts/tls-csr.sh</code></summary>
+## 2. MinIO·Polaris 서버 인증서 발급
+
+다음 명령은 각 서버에 개인 키와 CSR을 생성한다. `minio`와 `polaris`는 **각각 자기 서버**에서 실행한다.
+
+```bash
+# Object storage VM
+sudo bash scripts/tls-csr.sh minio
+# Polaris VM
+sudo bash scripts/tls-csr.sh polaris
+```
+
+각각의 `/etc/iceberg-lab/tls/server.csr`을 내부 CA에 제출한다. MinIO 인증서에는 내부 MinIO 이름과 두 버킷 이름, Polaris 인증서에는 Polaris 이름이 SAN에 있어야 한다. 서버 인증 용도(serverAuth)로 발급한다.
+
+- 각 서버에 해당 공개 서버 인증서와 필요한 중간 체인을 `/etc/iceberg-lab/tls/public.crt`로 설치한다. 개인 키는 생성한 서버에 둔다.
+- DB·MinIO·Polaris에 신뢰할 CA를 `CA_FILE` 경로로 설치한다. 예제 경로는 `/etc/iceberg-lab/ca.pem`이다. 아래는 내부 CA 하나가 직접 발급하는 실습 예다. 체인 구성에서는 루트와 중간 CA를 각각 올바른 신뢰 저장소에 넣는다.
+- Polaris와 MinIO에서 아래 명령으로 내부 CA를 OS 신뢰 저장소에 넣는다. Polaris의 JDK가 별도 저장소를 쓰는 환경에서는 같은 CA를 JDK에도 넣는다.
+
+```bash
+source scripts/common.sh
+sudo install -D -m 0644 /srv/offline/lake-ca.pem "$CA_FILE"
+sudo install -m 0644 "$CA_FILE" /etc/pki/ca-trust/source/anchors/lake-ca.pem
+sudo update-ca-trust
+# Polaris VM의 실제 JDK로 확인한다. 없으면 내부 CA를 등록한다.
+"$JAVA_HOME/bin/keytool" -list -cacerts
+# 별도 JDK 저장소일 때만 실행. 프롬프트에서 저장소 암호와 인증서 지문을 확인한다.
+sudo "$JAVA_HOME/bin/keytool" -importcert -cacerts -alias lake-internal-ca -file "$CA_FILE"
+```
+
+DB서버 VM에도 첫 번째 `install -D` 명령으로 CA 파일을 둔다. Oracle 패키지가 쓰는 Wallet은 6단계에서 구성한다.
+
+<a id="code-tls-csr"></a>
+
+### 각 서비스의 인증서 요청과 SAN 생성 · `scripts/tls-csr.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -781,39 +428,36 @@ openssl req -new -newkey rsa:3072 -nodes -sha256 -subj "/CN=$cn" \
 printf 'CSR: %s/server.csr\nRequired SAN: %s\n' "$dir" "$san"
 ```
 
-</details>
+<a id="minio"></a>
 
-<details open>
-<summary>DNS 응답과 인증서 이름을 대조하는 스크립트 · <code>scripts/check-dns-tls.sh</code></summary>
+## 3. Object storage VM에 MinIO와 버킷 구성
+
+아래 명령은 Object storage VM에서 실행한다. 오프라인 반입 경로는 `/srv/offline`이다. 볼륨을 별도로 쓰면 먼저 `/srv/minio/iceberg`에 마운트한다.
 
 ```bash
-#!/usr/bin/env bash
-source "$(dirname "$0")/common.sh"
-for name in "$POLARIS_HOST" "$MINIO_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST"; do
-    target=$MINIO_IP
-    [[ $name != "$POLARIS_HOST" ]] || target=$POLARIS_IP
-    dns=$(dig @"$DNS_IP" +tcp +time=2 +tries=1 +short A "$name" | sort -u)
-    os=$(getent ahostsv4 "$name" | awk '{print $1}' | sort -u)
-    printf '%-52s DNS=%s OS=%s expected=%s\n' "$name" "$dns" "$os" "$target"
-    [[ $dns == "$target" && $os == "$target" ]] || die 'DNS mismatch'
-    if awk -v n="$name" '{sub(/#.*/,""); for(i=2;i<=NF;i++) if(tolower($i)==tolower(n)) found=1} END{exit !found}' /etc/hosts; then
-        die "$name is also in /etc/hosts; remove the lab mapping to verify DNS"
-    fi
-    timeout 8 openssl s_client -connect "$name:443" -servername "$name" -verify_hostname "$name" \
-        -verify_return_error -CAfile "$CA_FILE" </dev/null >/dev/null
-done
+source scripts/common.sh
+sudo install -m 0755 /srv/offline/minio /usr/local/bin/minio
+sudo install -m 0755 /srv/offline/mc /usr/local/bin/mc
+sudo bash scripts/services.sh minio
+curl --fail --cacert "$CA_FILE" "https://$MINIO_HOST/minio/health/ready"
+sudo bash scripts/storage.sh
 ```
 
-</details>
+`services.sh`는 MinIO를 사설 IP의 443에 바인딩하고 `MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com`과 `MINIO_SITE_REGION=us-east-1`을 설정한다. `storage.sh`는 `iceberg-lab` 버킷을 만들고 다음 계정을 구성한다.
+
+| 계정 | 다음에 입력할 곳 | 범위 |
+| --- | --- | --- |
+| `lab-admin` (MinIO) | MinIO 초기 구성 | MinIO 관리자 |
+| `lake-writer` | Polaris 서비스·5행 작성기 | 해당 버킷 탐색과 `iceberg/` 아래 읽기·쓰기 |
+| `lake-reader` | Oracle `MINIO_READ_CRED` | 버킷 리전·목록 확인과 `iceberg/` 객체 읽기 |
 
 <a id="src-services"></a>
 
-### MinIO·Polaris와 예제 데이터
-
 <a id="shared-service-script"></a>
 
-<details open>
-<summary>MinIO·Polaris 서비스 설치 및 systemd 구성 · <code>scripts/services.sh</code></summary>
+<a id="code-services"></a>
+
+### MinIO·Polaris 서비스 설치 및 systemd 구성 · `scripts/services.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -902,10 +546,9 @@ systemctl enable --now "iceberg-$role"
 systemctl is-active "iceberg-$role"
 ```
 
-</details>
+<a id="code-storage"></a>
 
-<details open>
-<summary>버킷·계정·S3 정책 생성 · <code>scripts/storage.sh</code></summary>
+### 버킷·계정·S3 정책 생성 · `scripts/storage.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -944,10 +587,94 @@ EOF
 done
 ```
 
-</details>
+<a id="polaris"></a>
 
-<details open>
-<summary>카탈로그·네임스페이스와 5행 Iceberg v2 데이터 생성 · <code>scripts/seed.py</code></summary>
+## 4. Polaris VM에 카탈로그 서비스 구성
+
+이 VM에서도 3단계의 [공통 서비스 설치 스크립트](#code-services)를 `polaris` 인수로 실행한다.
+
+Oracle Linux 8(x86_64)이 설치된 Polaris VM에서 Java 21로 Polaris 1.6.0을 실행했다. CA 등록 도구인 keytool을 포함하는 JDK 또는 런타임을 설치하고 `JAVA_HOME`을 실제 경로에 맞춘다. tgz의 최상위 디렉터리를 확인한 뒤 **`/opt/polaris/bin/server`가 실행 가능한 위치**에 배포본 전체를 푼다. 아래는 최상위 디렉터리가 하나인 배포본 예다.
+
+```bash
+source scripts/common.sh
+tar -tf /srv/offline/polaris-bin.tgz | head
+sudo install -d /opt/polaris
+sudo tar -xf /srv/offline/polaris-bin.tgz --strip-components=1 -C /opt/polaris
+test -x /opt/polaris/bin/server
+sudo bash scripts/services.sh polaris
+pid=$(systemctl show iceberg-polaris -p MainPID --value)
+sudo nsenter -t "$pid" -m -r -- getent ahostsv4 "$MINIO_HOST"
+sudo nsenter -t "$pid" -m -r -- curl --cacert "$CA_FILE" -sS -o /dev/null -w '%{http_code}\n' "https://$POLARIS_HOST/api/catalog/v1/config"
+```
+
+JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 이때 입력하는 **Polaris `lab-admin` OAuth secret**과 MinIO 관리자 암호는 별개다. 스크립트는 서비스에 Java 21, Polaris VM 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다.
+
+이 실습은 단일 노드 MinIO와 Polaris의 `in-memory` 메타스토어를 사용한다. **Polaris가 재시작하면 카탈로그 등록이 사라진다.** 데이터가 남은 창고에서 시드 스크립트를 다시 실행하기 전에 권위 있는 기존 metadata URI로 테이블을 재등록한다. 아래 실습은 새 창고용이다. 운영 배포에서는 영속 메타스토어, 백업, 읽기 전용 Polaris principal을 준비한다. [Apache Polaris](https://polaris.apache.org/releases/1.6.0/) · [JDBC 메타스토어 예제](https://polaris.apache.org/guides/jdbc/)
+
+<a id="transport"></a>
+
+### 4-1. 두 HTTPS 서비스의 DNS와 인증서 검증
+
+DB서버 VM에서 실행한다. 이 시점에는 2단계의 인증서와 3·4단계의 HTTPS 서비스가 모두 준비되어 있어야 한다.
+
+```bash
+bash scripts/check-dns-tls.sh
+```
+
+이 스크립트는 네 이름 모두에 대해 DNS 서버의 TCP 응답, OS 조회 결과, 예시 설정의 기대 IP를 비교하고 같은 이름의 `/etc/hosts` 항목도 확인한다. 이어 서버마다 CA 체인과 TLS 이름을 확인한다.
+
+<a id="code-check-dns-tls"></a>
+
+#### DNS 응답과 인증서 이름을 대조하는 스크립트 · `scripts/check-dns-tls.sh`
+
+```bash
+#!/usr/bin/env bash
+source "$(dirname "$0")/common.sh"
+for name in "$POLARIS_HOST" "$MINIO_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST"; do
+    target=$MINIO_IP
+    [[ $name != "$POLARIS_HOST" ]] || target=$POLARIS_IP
+    dns=$(dig @"$DNS_IP" +tcp +time=2 +tries=1 +short A "$name" | sort -u)
+    os=$(getent ahostsv4 "$name" | awk '{print $1}' | sort -u)
+    printf '%-52s DNS=%s OS=%s expected=%s\n' "$name" "$dns" "$os" "$target"
+    [[ $dns == "$target" && $os == "$target" ]] || die 'DNS mismatch'
+    if awk -v n="$name" '{sub(/#.*/,""); for(i=2;i<=NF;i++) if(tolower($i)==tolower(n)) found=1} END{exit !found}' /etc/hosts; then
+        die "$name is also in /etc/hosts; remove the lab mapping to verify DNS"
+    fi
+    timeout 8 openssl s_client -connect "$name:443" -servername "$name" -verify_hostname "$name" \
+        -verify_return_error -CAfile "$CA_FILE" </dev/null >/dev/null
+done
+```
+
+<a id="seed"></a>
+
+## 5. Iceberg 데이터 5행 생성
+
+Polaris VM에서 작성기를 실행한다. 예제는 REST 관리 API로 `native_catalog`를 구성하고 PyIceberg로 `NATIVE_POC.ACCESS_TEST` 테이블을 만든다. REST용 Bearer와 스토리지용 S3 자격 증명은 별도로 전달한다. `endpointInternal=https://minio.lake.test`를 설정하며 Oracle에 공개할 별도 S3 endpoint는 생략한다.
+
+```bash
+source scripts/common.sh
+pid=$(systemctl show iceberg-polaris -p MainPID --value)
+repo=$PWD
+sudo nsenter -t "$pid" -m -r --wd="$repo" -- sudo -u "$(id -un)" -H bash
+# 새 셸에서 다음을 실행한다.
+source scripts/common.sh
+python3.11 -m venv ~/.venvs/iceberg-writer
+source ~/.venvs/iceberg-writer/bin/activate
+python -m pip install --no-index --find-links=/srv/offline/wheels 'pyiceberg[pyarrow]==0.12.0' 'pyarrow==26.0.1' requests
+export AWS_CA_BUNDLE="$CA_FILE" SSL_CERT_FILE="$CA_FILE"
+python scripts/seed.py
+```
+
+성공하면 `SNAPSHOT`, `METADATA`, `PARQUET_URI`가 출력된다. **`PARQUET_URI`는 Oracle 실습에, `METADATA`의 S3 URI는 고정 데이터셋 복구에 사용하므로 보관한다.** 같은 표에 데이터가 있으면 작성기가 내용을 비교한다. 테이블 등록이 사라졌는데 저장소에 데이터가 남아 있으면 신규 생성을 중단한다. 이 5행 실습의 메모리 카탈로그를 복구하려면, 기존 커밋에서 보관한 URI를 사용한다. [5행 생성기](#code-seed) · [PyIceberg 테이블 작성 API](https://py.iceberg.apache.org/api/)
+
+```bash
+read -rp 'Committed METADATA s3:// URI: ' metadata_uri
+python scripts/seed.py --register "$metadata_uri"
+```
+
+<a id="code-seed"></a>
+
+### 카탈로그·네임스페이스와 5행 Iceberg v2 데이터 생성 · `scripts/seed.py`
 
 ```python
 """Create the lab catalog/namespace and commit one five-row Iceberg v2 snapshot."""
@@ -1039,14 +766,35 @@ for task in table.scan().plan_files():
     print("PARQUET_URI", f"https://{bucket}.s3.{region}.amazonaws.com/{key}")
 ```
 
-</details>
+<a id="oracle"></a>
+
+## 6. DBA가 구성할 Oracle 패키지·Wallet·권한
+
+Bash 예제는 저장소 루트에서 Oracle 소프트웨어 소유자 계정으로 실행한다. SQL*Plus 예제는 DBA 작업과 애플리케이션 소유자 작업을 나눠 실행한다. PDB 서비스명은 `lsnrctl services`로 확인한 실제 값을 `config/lab.env`에 넣는다.
+
+### 6-1. 설치 상태 확인
+
+```bash
+source scripts/common.sh
+echo "$ORACLE_HOME $ORACLE_SID"
+lsnrctl services
+sqlplus -L '/ as sysdba' @sql/00-preflight.sql
+```
+
+`CDB$ROOT`와 대상 PDB에 `C##CLOUD$SERVICE.DBMS_CLOUD`, `C##ADP$SERVICE.DBMS_CATALOG`, `C##ADP$SERVICE.DBMS_SHARE`가 있고 패키지와 본문이 `VALID`여야 한다. 대상 PDB는 `READ WRITE`여야 한다. `DBMS_CATALOG`을 포함한 Data Studio 설치는 23.26.2부터 제공되며, 원 실습은 23.26.4에서 수행했다. [Oracle Data Studio 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/data-studio-family-packages.html)
+
+패키지가 빠진 **새 실습 CDB**에서는 Oracle Home에 포함된 스크립트를 사용한다. 아래 명령은 순서대로 `catclouduser.sql`, `dbms_cloud_install.sql`, `data_studio_install.sql`을 catcon으로 실행하며 각 단계의 로그를 확인한다. 이 설치는 CDB와 PDB들에 영향을 주므로 기존 DB에서는 해당 RU와 설치 범위를 DBA가 정한다. 이미 유효한 환경은 Wallet 단계로 간다. [Oracle DBMS_CLOUD 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/installing-dbms_cloud.html)
+
+```bash
+bash scripts/oracle-packages.sh
+sqlplus -L '/ as sysdba' @sql/00-preflight.sql
+```
 
 <a id="src-dba"></a>
 
-### Oracle 패키지·권한·디렉터리
+<a id="code-00-preflight"></a>
 
-<details open>
-<summary>버전·PDB·패키지 검사 SQL · <code>sql/00-preflight.sql</code></summary>
+#### 버전·PDB·패키지 검사 SQL · `sql/00-preflight.sql`
 
 ```sql
 whenever sqlerror exit sql.sqlcode
@@ -1062,10 +810,9 @@ select patch_id, status, action, action_time from dba_registry_sqlpatch order by
 exit success
 ```
 
-</details>
+<a id="code-oracle-packages"></a>
 
-<details open>
-<summary>Oracle Home에 포함된 패키지 설치 · <code>scripts/oracle-packages.sh</code></summary>
+#### Oracle Home에 포함된 패키지 설치 · `scripts/oracle-packages.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -1086,10 +833,46 @@ for file in catclouduser.sql dbms_cloud_install.sql data_studio_install.sql; do
 done
 ```
 
-</details>
+### 6-2. 아웃바운드 HTTPS용 Wallet
 
-<details open>
-<summary>DBA 설정과 대상 PDB 권한 부여 SQL · <code>sql/01-dba.sql</code></summary>
+DB서버 VM에서 [DNS·TLS 확인](#dns)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
+
+```bash
+source scripts/common.sh
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$WALLET_DIR"
+orapki wallet create -wallet "$WALLET_DIR" -auto_login
+orapki wallet add -wallet "$WALLET_DIR" -trusted_cert -cert "$CA_FILE"
+orapki wallet display -wallet "$WALLET_DIR" -summary
+```
+
+패스워드는 프롬프트에서 입력한다. 여러 CA를 사용하면 루트와 필요한 중간 CA의 공개 인증서를 파일별로 추가한다. 다음 단계가 `SSL_WALLET`에 지정하는 값은 서버 측 절대 경로다. 별도의 클라이언트 인증서를 사용하지 않는 이 실습에서는 CA 신뢰로 서버를 검증한다. [Oracle DBMS_CLOUD 구성 검증](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
+
+### 6-3. PDB 사용자와 루트·PDB 권한
+
+`SYSDBA`로 대상 PDB에 접속한다. 아래 `ORCLPDB2` 및 `USERS`를 실제 PDB·실습용 테이블스페이스 이름으로 바꾼다. **신규 사용자**일 때만 아래를 실행한다. SQL*Plus `PASSWORD`가 새 패스워드를 두 번 묻는다.
+
+```sql
+ALTER SESSION SET CONTAINER=ORCLPDB2;
+CREATE USER IBG_POC NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 100M ON USERS;
+PASSWORD IBG_POC
+EXIT
+```
+
+새 루트 세션에서 스크립트를 실행한다. Wallet 경로가 기존 값과 다르면 멈추므로 먼저 운영자가 올바른 경로를 확인한다.
+
+```bash
+source scripts/common.sh
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$DB_LOG_DIR"
+sqlplus -L '/ as sysdba' @sql/01-dba.sql "$PDB" "$WALLET_DIR" "$POLARIS_HOST" "$GLOBAL_HOST" "$REGIONAL_HOST" "$DB_LOG_DIR"
+```
+
+스크립트는 루트의 `C##CLOUD$SERVICE`, PDB의 서비스 계정과 `IBG_POC`에 세 FQDN의 443 `HTTP` ACE를 구성한다. 전송은 HTTPS다. PDB 사용자에게 패키지 실행 및 테이블·뷰·갱신 작업 생성 권한을 준다. 외부 테이블의 `DEFAULT DIRECTORY`는 전용 `ICEBERG_LAB_LOG`로 지정한다. Oracle OS 계정의 디렉터리 쓰기 권한과 PDB 사용자의 `READ`, `WRITE`가 모두 필요하다. 이 RU에서는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`에 `logdir`를 지정해도 `DATA_PUMP_DIR` 확인에서 `ORA-06564`가 재현됐다. 7-3단계는 `DBMS_CLOUD.GET_OBJECT`로 객체를 읽고, 전용 디렉터리를 명시한 `ORGANIZATION EXTERNAL TYPE ORACLE_BIGDATA` DDL로 두 테이블을 만든다. 실제 PDB에서 이 경로를 검증했다. [Oracle 서비스 계정 ACE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/configure-dateabase-aces-for-dbms_cloud.html) · [DBMS_CLOUD 형식 옵션](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_cloud.html)
+
+기본 디렉터리를 사용하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE` 예제는 [DATA_PUMP_DIR 설정](#datapump)에서 실행한다.
+
+<a id="code-01-dba"></a>
+
+#### DBA 설정과 대상 PDB 권한 부여 SQL · `sql/01-dba.sql`
 
 ```sql
 -- Args: PDB, wallet path, Polaris host, global bucket host, regional bucket host, private external log path.
@@ -1139,10 +922,9 @@ and host in ('&&polaris','&&global_bucket','&&regional_bucket') order by host,pr
 exit success
 ```
 
-</details>
+<a id="code-wallet"></a>
 
-<details open>
-<summary>DBA 스크립트에서 호출하는 Wallet 설정 · <code>sql/wallet.sql</code></summary>
+#### DBA 스크립트에서 호출하는 Wallet 설정 · `sql/wallet.sql`
 
 ```sql
 declare
@@ -1158,10 +940,9 @@ end;
 /
 ```
 
-</details>
+<a id="code-https-ace"></a>
 
-<details open>
-<summary>세 호스트에 HTTPS 443 ACE를 부여하는 SQL · <code>sql/https-ace.sql</code></summary>
+#### 세 호스트에 HTTPS 443 ACE를 부여하는 SQL · `sql/https-ace.sql`
 
 ```sql
 declare
@@ -1184,10 +965,342 @@ end;
 /
 ```
 
-</details>
+<a id="queries"></a>
 
-<details open>
-<summary>DATA_PUMP_DIR 확인·생성·권한 부여 SQL · <code>sql/05-data-pump-dir.sql</code></summary>
+## 7. IBG_POC로 카탈로그 마운트와 파일 조회
+
+이 단계는 DB서버 VM에서 대상 PDB의 `IBG_POC`로 직접 로그인해 실행한다. 5단계에서 기록한 `PARQUET_URI`를 준비한다.
+
+### 7-1. Credential 생성과 카탈로그 마운트
+
+DB서버 VM에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `POLARIS_OAUTH_CRED`는 토큰 엔드포인트에, `MINIO_READ_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](#code-credentials)
+
+```bash
+source scripts/common.sh
+python3 -m venv ~/.venvs/iceberg-oracle
+source ~/.venvs/iceberg-oracle/bin/activate
+python -m pip install --no-index --find-links=/srv/offline/wheels oracledb
+python3 scripts/credentials.py
+sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/02-mount.sql "$POLARIS_HOST" "$REGION"
+```
+
+SQL*Plus가 `IBG_POC` 패스워드를 묻는다. 마운트 이름은 `ICEBERG_LAB`, REST 엔드포인트는 `https://polaris.lake.test/api/catalog/v1/native_catalog`다. 결과에 `NATIVE_POC ACCESS_TEST`가 있어야 한다. 기존 마운트나 Credential 이름이 있으면 그 설정이 이 실습을 가리키는지 먼저 확인한다. [마운트 SQL](#code-02-mount) · [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
+
+<a id="src-sql"></a>
+
+<a id="code-credentials"></a>
+
+#### OAuth와 MinIO 자격 증명을 바인드로 생성 · `scripts/credentials.py`
+
+```python
+"""Run as the lab schema in its PDB; credentials are passed to PL/SQL as binds."""
+import getpass
+import os
+import oracledb
+
+host = os.environ["POLARIS_HOST"]
+dsn = f"{os.environ['DB_HOST']}:{os.environ['DB_PORT']}/{os.environ['DB_SERVICE']}"
+with oracledb.connect(user="IBG_POC", password=getpass.getpass("IBG_POC password: "), dsn=dsn) as db:
+    with db.cursor() as c:
+        c.execute("select sys_context('USERENV','SESSION_USER'),sys_context('USERENV','CON_NAME') from dual")
+        if c.fetchone() != ("IBG_POC", os.environ["PDB"].upper()):
+            raise RuntimeError("Unexpected schema or PDB")
+        c.execute("select credential_name from user_credentials")
+        existing = {r[0] for r in c}
+        if "POLARIS_OAUTH_CRED" not in existing:
+            c.execute("""begin dbms_share.create_bearer_token_credential(
+              credential_name=>'POLARIS_OAUTH_CRED',token_endpoint=>:endpoint,
+              client_id=>:id,client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
+              token_refresh_rate=>59,grant_type=>'client_credentials'); end;""",
+              endpoint=f"https://{host}/api/catalog/v1/oauth/tokens",
+              id=input("Polaris client ID [lab-admin]: ").strip() or "lab-admin",
+              secret=getpass.getpass("Polaris OAuth secret: "))
+        if "MINIO_READ_CRED" not in existing:
+            c.execute("""begin dbms_cloud.create_credential(credential_name=>'MINIO_READ_CRED',
+              username=>'lake-reader',password=>:secret); end;""", secret=getpass.getpass("MinIO lake-reader password: "))
+        c.execute("select credential_name,enabled from user_credentials where credential_name in ('POLARIS_OAUTH_CRED','MINIO_READ_CRED')")
+        print(c.fetchall())
+```
+
+<a id="code-02-mount"></a>
+
+#### Iceberg REST 카탈로그 마운트 SQL · `sql/02-mount.sql`
+
+```sql
+-- Run as IBG_POC. Args: private Polaris hostname without scheme or port, bucket region.
+whenever sqlerror exit sql.sqlcode
+set verify off
+declare
+  n number;
+begin
+  if sys_context('USERENV','SESSION_USER') <> 'IBG_POC' or sys_context('USERENV','PROXY_USER') is not null then
+    raise_application_error(-20003,'Connect directly as IBG_POC');
+  end if;
+  select count(*) into n from user_mounted_catalogs where catalog_name='ICEBERG_LAB';
+  if n=0 then
+    dbms_catalog.mount_iceberg(catalog_name=>'ICEBERG_LAB',
+      endpoint=>'https://&1/api/catalog/v1/native_catalog',
+      catalog_credential=>'POLARIS_OAUTH_CRED',data_storage_credential=>'MINIO_READ_CRED',
+      configuration=>sys.json_object_t('{"bucketRegion":"&2","namespaceSeparator":"%1F"}'),
+      enabled=>true,catalog_type=>'ICEBERG_POLARIS');
+  end if;
+end;
+/
+select catalog_name, catalog_type, is_enabled from user_mounted_catalogs where catalog_name='ICEBERG_LAB';
+select owner, table_name from table(dbms_catalog.get_tables('ICEBERG_LAB'));
+exit success
+```
+
+<a id="snapshot"></a>
+
+### 7-2. Iceberg의 현재 스냅샷을 SQL로 조회
+
+PDB에서 `IBG_POC`로 다음 SQL을 실행하면 Polaris가 가리키는 현재 스냅샷과 Oracle이 사용할 메타데이터 URL을 함께 볼 수 있다. URL의 호스트가 1단계에서 확인한 리전 버킷 이름인지 대조한다.
+
+```sql
+SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri,
+       JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id
+FROM TABLE(DBMS_CATALOG.GET_TABLES(
+  catalog_name => 'ICEBERG_LAB', schema_name => 'NATIVE_POC',
+  table_name => 'ACCESS_TEST', column_flags => 8));
+```
+
+DB서버 VM의 셸에서 아래 스크립트를 실행하면 생성한 SELECT로 실제 행과 집계까지 읽는다.
+
+```bash
+sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/03-read-iceberg.sql
+```
+
+`GET_TABLES`에서 메타데이터 HTTPS URI와 스냅샷 ID를 읽고, `GENERATE_TABLE_SELECT`가 반환한 SQL을 열어 행과 집계를 출력한다. 이 SQL은 실제 파일을 읽는다. 테이블 목록이나 생성된 SQL 텍스트만 조회한 상태와 구분해 판정한다. 직접 비밀번호 로그인에서 `SESSION_USER=IBG_POC`, `PROXY_USER IS NULL`을 확인한다. [실행 SQL](#code-03-read-iceberg)
+
+<a id="code-03-read-iceberg"></a>
+
+#### 스냅샷과 생성 SQL로 행·집계 조회 · `sql/03-read-iceberg.sql`
+
+```sql
+whenever sqlerror exit sql.sqlcode
+set lines 220 pages 80 long 20000
+select sys_context('USERENV','SESSION_USER') login_user, sys_context('USERENV','PROXY_USER') proxy_user,
+       sys_context('USERENV','CON_NAME') pdb from dual;
+select json_value(metadata,'$.tableDetails.metadataLocationURL') metadata_uri,
+       json_value(metadata,'$.tableDetails.metadataDetails.metadata."current-snapshot-id"') snapshot_id
+from table(dbms_catalog.get_tables(catalog_name=>'ICEBERG_LAB',schema_name=>'NATIVE_POC',
+                                   table_name=>'ACCESS_TEST',column_flags=>8));
+select dbms_catalog.generate_table_select('ICEBERG_LAB','NATIVE_POC','ACCESS_TEST') generated_sql from dual;
+
+variable rows_out refcursor
+variable totals refcursor
+declare
+  stmt clob;
+begin
+  stmt:=regexp_replace(dbms_catalog.generate_table_select('ICEBERG_LAB','NATIVE_POC','ACCESS_TEST'),
+                       ';[[:space:]]*$', '');
+  open :rows_out for 'select id,item_name,quantity,status from ('||stmt||') order by id';
+  open :totals for
+    'select count(*) rows_read, sum(quantity) quantity, count(case when status=''PASS'' then 1 end) passed,
+     count(case when status=''FAIL'' then 1 end) failed from ('||stmt||')';
+end;
+/
+print rows_out
+print totals
+exit success
+```
+
+<a id="views"></a>
+
+### 7-3. 객체 파일 연결과 Oracle 뷰
+
+Polaris VM의 `seed.py`가 출력한 **실제 `PARQUET_URI`** 한 개를 복사한다. 파일명의 UUID와 메타데이터 버전은 구축할 때마다 달라진다.
+
+```bash
+source scripts/common.sh
+read -rp 'PARQUET_URI from seed.py: ' parquet_uri
+sqlplus -L "IBG_POC@//$DB_HOST:$DB_PORT/$DB_SERVICE" @sql/04-objects-and-views.sql "$REGIONAL_HOST" "$parquet_uri"
+```
+
+| 접근 방법 | 스크립트가 실행하는 작업 | 읽는 범위 |
+| --- | --- | --- |
+| 객체 내용 | `DBMS_CLOUD.GET_OBJECT`로 metadata JSON을 BLOB으로 읽고 크기·스냅샷 ID를 조회 | URI가 지정한 객체 하나 |
+| Iceberg 뷰 `V_ACCESS_TEST` | `GET_TABLES`의 현재 metadata URI로 `XT_ACCESS_ICEBERG`를 생성하고 그 위에 Oracle 뷰를 생성 | 그 메타데이터 버전이 참조하는 Iceberg 테이블 |
+| 파일 뷰 `V_ACCESS_FILE` | Parquet 한 개를 `XT_ACCESS_FILE`에 연결하고 뷰를 생성 | 지정한 파일 한 개 |
+
+```sql
+SELECT id, item_name, quantity, status FROM V_ACCESS_TEST ORDER BY id;
+SELECT status, COUNT(*) AS rows_read, SUM(quantity) AS quantity
+FROM V_ACCESS_TEST GROUP BY status ORDER BY status;
+SELECT COUNT(*) AS file_rows FROM V_ACCESS_FILE;
+```
+
+첫 번째 뷰의 기대값은 5행, 두 번째 쿼리는 `FAIL 2 / 800`, `PASS 3 / 700`이다. 파일 뷰는 지정한 파일에 있는 행만 반환한다. **새 Iceberg 커밋을 조회할 때는 7-2단계에서 SQL을 다시 생성한다.** 7-3단계의 Iceberg 외부 테이블은 생성 당시 metadata URI에 고정된다. 다른 버전을 게시하려면 새 이름으로 외부 테이블을 만들고 검증 후 뷰 대상을 바꾼다. 7-3단계는 새 이름에 한 번 실행하는 DDL이다. 일부 객체가 이미 있으면 `USER_OBJECTS`, `USER_EXTERNAL_TABLES`에서 확인하고 미완료 구문부터 진행한다. [객체·외부 테이블·뷰 SQL](#code-04-objects-and-views) · [Oracle Iceberg 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-apache-iceberg.html) · [Oracle Parquet 외부 테이블](https://docs.oracle.com/en/database/oracle/oracle-database/26/lkhse/Query-Files-with-External-Tables.html)
+
+<a id="code-04-objects-and-views"></a>
+
+#### 객체 읽기·외부 테이블·Oracle 뷰 생성 SQL · `sql/04-objects-and-views.sql`
+
+```sql
+-- New lab objects, run once as IBG_POC. Args: regional bucket host, PARQUET_URI from seed.py.
+whenever sqlerror exit sql.sqlcode
+set verify off lines 200
+variable meta_uri varchar2(4000)
+variable parquet_uri varchar2(4000)
+begin
+  select json_value(metadata,'$.tableDetails.metadataLocationURL') into :meta_uri
+  from table(dbms_catalog.get_tables(catalog_name=>'ICEBERG_LAB',schema_name=>'NATIVE_POC',
+                                     table_name=>'ACCESS_TEST',column_flags=>8));
+  :parquet_uri := '&2';
+  if :meta_uri is null or instr(:meta_uri,'https://&1/')<>1
+     or instr(:parquet_uri,'https://&1/iceberg/')<>1 or not regexp_like(:parquet_uri,'[.]parquet$') then
+    raise_application_error(-20004,'Check the regional bucket host and PARQUET_URI');
+  end if;
+end;
+/
+-- Read the actual MinIO object bytes using the S3 credential.
+select dbms_lob.getlength(b) bytes, json_value(b,'$."current-snapshot-id"') snapshot_id
+from (select dbms_cloud.get_object(credential_name=>'MINIO_READ_CRED',object_uri=>:meta_uri) b from dual);
+
+-- Bind the entire Iceberg snapshot through its metadata file.
+begin
+  execute immediate q'~create table XT_ACCESS_ICEBERG
+    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
+    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
+    access parameters (
+com.oracle.bigdata.credential.name=MINIO_READ_CRED
+com.oracle.bigdata.fileformat=parquet
+com.oracle.bigdata.access_protocol=iceberg
+    ) location (~' || dbms_assert.enquote_literal('iceberg:'||:meta_uri) || '))';
+end;
+/
+create view V_ACCESS_TEST as
+select id,item_name,quantity,status from XT_ACCESS_ICEBERG;
+
+-- Bind just one Parquet object as an independent external table.
+begin
+  execute immediate q'~create table XT_ACCESS_FILE
+    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
+    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
+    access parameters (
+com.oracle.bigdata.credential.name=MINIO_READ_CRED
+com.oracle.bigdata.fileformat=parquet
+    ) location (~' || dbms_assert.enquote_literal(:parquet_uri) || '))';
+end;
+/
+create view V_ACCESS_FILE as
+select id,item_name,quantity,status from XT_ACCESS_FILE;
+
+select * from V_ACCESS_TEST order by id;
+select status,count(*) rows_read,sum(quantity) quantity from V_ACCESS_TEST group by status order by status;
+select count(*) file_rows,sum(quantity) file_quantity from V_ACCESS_FILE;
+exit success
+```
+
+<a id="result"></a>
+
+## 8. 조회 결과와 장애 진단
+
+DB서버 VM에서 `IBG_POC`로 아래 SQL을 실행한다. 두 행의 `ROW_COUNT`가 모두 5이고 `TOTAL_QUANTITY`가 모두 1500이면 두 뷰가 예제 데이터를 읽은 것이다.
+
+```sql
+SELECT 'V_ACCESS_TEST' AS source_name, COUNT(*) AS row_count, SUM(quantity) AS total_quantity
+FROM v_access_test
+UNION ALL
+SELECT 'V_ACCESS_FILE', COUNT(*), SUM(quantity) FROM v_access_file;
+```
+
+7-2단계의 생성 SQL에서 기대하는 상세 행은 다음과 같다.
+
+| ID | ITEM_NAME | QUANTITY | STATUS |
+| ---: | --- | ---: | --- |
+| 1 | ENGINE | 100 | PASS |
+| 2 | SENSOR | 200 | PASS |
+| 3 | RADAR | 300 | FAIL |
+| 4 | ANTENNA | 400 | PASS |
+| 5 | CONTROL_UNIT | 500 | FAIL |
+
+**합격 기준은 5행, 수량 합계 1500, PASS 3건, FAIL 2건이다.** 2026-12-10 Polaris VM에 DNS와 Polaris를 함께 배치하고 Object storage VM의 구 Polaris를 중지한 뒤, 실제 `IBG_POC` 직접 로그인에서 이 값을 확인했다. 두 뷰도 각각 5행과 1500을 반환했고, 개별 서명 요청으로 metadata JSON, manifest list, manifest, Parquet를 모두 읽었다.
+
+실제 SQL 실행 구간에 MinIO는 DB서버 VM에서 버킷 호스트명으로 보낸 Parquet GET에 `200`, Polaris VM에서 내부 이름으로 보낸 메타데이터 GET에 `206`을 반환했다. [실제 배치 검증 기록](docs/verification.md#current)
+
+<a id="troubleshooting"></a>
+
+### 어느 단계에서 실패했는지 확인하기
+
+DNS 요청을 확인하려면 Polaris VM의 별도 터미널에서 다음 명령을 실행한 후 DB서버 VM에서 7단계 조회를 반복한다. 확인이 끝나면 `Ctrl+C`로 캡처를 종료한다.
+
+```bash
+source scripts/common.sh
+sudo tcpdump -n -i any "host $DB_IP and tcp port 53"
+```
+
+| 증상 | 다음 확인 |
+| --- | --- |
+| `dig +tcp` 시간 초과 | DB → DNS TCP 53, 사설 경로, dnsmasq listen-address |
+| `dig`는 사설 IP, `getent`는 다른 IP | 활성 리졸버, DHCP DNS, hosts 우선순위, 중복 A 레코드 |
+| 글로벌 이름은 성공하고 리전 이름은 실패 | 리전 A 레코드·인증서 SAN·MinIO 도메인·Oracle 443 ACE를 같은 이름으로 대조 |
+| DNS·TLS 성공, MinIO가 403과 요청 ID 반환 | MinIO에 도달했다. SigV4 리전, 읽기 키, 버킷·객체 정책을 점검 |
+| DNS 설정이 맞는데 Oracle만 `ORA-24247` | 루트와 대상 PDB의 ACL, 패키지 소유자와 실제 로그인 사용자를 확인 |
+| 카탈로그 목록은 보이지만 파일 조회 실패 | [현재 스냅샷 조회](#snapshot)에서 반환한 리전 URL로 `DBMS_CLOUD.GET_OBJECT`를 확인하고 같은 시각의 MinIO 요청 호스트·상태 코드와 대조 |
+| 외부 테이블 생성에서 `ORA-06564` | [객체와 뷰](#views)의 로그 디렉터리와 권한 확인. 기본 디렉터리를 참조하는 방식은 [DATA_PUMP_DIR 설정](#datapump) 확인 |
+
+<a id="datapump"></a>
+
+## 선택 구성 · DATA_PUMP_DIR을 사용하는 DBMS_CLOUD 경로
+
+현재 PoC PDB에서는 `DATA_PUMP_DIR` 객체가 이미 존재한다. 실습의 두 뷰는 `ICEBERG_LAB_LOG`를 사용한다. 기본 디렉터리를 참조하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`도 사용할 때는 DBA가 다음 순서로 적용한다. 이 권한의 범위는 해당 디렉터리의 파일 전체이므로 기존 덤프·로그의 용도를 먼저 확인한다. [Oracle의 DBMS_CLOUD 사용자 권한 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/grant-minimal-privileges-user-role-use-dbms_cloud.html)
+
+**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB서버 VM에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
+
+```bash
+source scripts/common.sh
+sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" CHECK -
+# 위 출력의 절대 경로를 입력하고 Oracle OS 계정으로 확인한다.
+read -rp 'DATA_PUMP_DIR physical path: ' dp_path
+test -d "$dp_path" && test -r "$dp_path" && test -w "$dp_path" && test -x "$dp_path" && echo 'OS access OK'
+```
+
+**2. 객체가 있으면 기존 경로에 권한을 부여한다.** `GRANT_EXISTING`은 대상 PDB에서 아래 DDL을 실행한다. 마지막 조회에 `IBG_POC READ`, `IBG_POC WRITE`가 나오면 완료다.
+
+```bash
+sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" GRANT_EXISTING -
+```
+
+```sql
+GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+```
+
+**3. 객체가 실제로 누락된 신규 실습 PDB에서만 생성한다.** Oracle은 일반적으로 PDB별 기본 Data Pump 경로를 제공한다. DBA가 누락 사유를 확인하고 신규 경로를 지정한 경우에 다음을 실행한다. OS 디렉터리를 먼저 만들고, 그 다음 Oracle 디렉터리 객체를 생성한다. 기존 객체가 발견되면 이 모드는 중단한다. [Oracle CREATE DIRECTORY](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/CREATE-DIRECTORY.html) · [Oracle Data Pump의 파일 위치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle-data-pump-overview.html)
+
+```bash
+dp_path="/opt/oracle/iceberg/dpdump/$PDB"
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$dp_path"
+sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "$PDB" CREATE_AND_GRANT "$dp_path"
+```
+
+예시 PDB 이름을 `ORCLPDB2`로 두면 실행되는 DDL은 다음과 같다.
+
+```sql
+CREATE DIRECTORY DATA_PUMP_DIR AS '/opt/oracle/iceberg/dpdump/ORCLPDB2';
+GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+```
+
+[DATA_PUMP_DIR 확인·생성·권한 부여 스크립트](#code-05-data-pump-dir)
+
+기본 디렉터리 사용 권한을 부여한 환경에서는 `IBG_POC`로 다시 로그인해 다음 패키지 방식도 시험할 수 있다. SQL*Plus가 `parquet_uri`를 물으면 [5단계](#seed)에서 출력한 실제 HTTPS 파일 URI를 입력한다. `XT_CLOUD_FILE`은 이 예제 전용 신규 이름이다. 실제 PoC에서 상시 설치한 두 뷰는 7-3단계에서 지정한 전용 디렉터리를 사용한다. [Oracle의 Parquet 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-files.html)
+
+```sql
+BEGIN
+  DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
+    table_name      => 'XT_CLOUD_FILE',
+    credential_name => 'MINIO_READ_CRED',
+    file_uri_list   => '&parquet_uri',
+    format          => '{"type":"parquet"}');
+END;
+/
+SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM XT_CLOUD_FILE;
+```
+
+<a id="code-05-data-pump-dir"></a>
+
+### DATA_PUMP_DIR 확인·생성·권한 부여 SQL · `sql/05-data-pump-dir.sql`
 
 ```sql
 -- SQL*Plus as SYSDBA. Args: PDB, CHECK | GRANT_EXISTING | CREATE_AND_GRANT, path or -
@@ -1247,171 +1360,17 @@ order by privilege;
 exit success
 ```
 
-</details>
+<a id="sources"></a>
 
-<a id="src-sql"></a>
+## 파일별 코드 위치
 
-### Credential·카탈로그·파일·뷰
-
-<details open>
-<summary>OAuth와 MinIO 자격 증명을 바인드로 생성 · <code>scripts/credentials.py</code></summary>
-
-```python
-"""Run as the lab schema in its PDB; credentials are passed to PL/SQL as binds."""
-import getpass
-import os
-import oracledb
-
-host = os.environ["POLARIS_HOST"]
-dsn = f"{os.environ['DB_HOST']}:{os.environ['DB_PORT']}/{os.environ['DB_SERVICE']}"
-with oracledb.connect(user="IBG_POC", password=getpass.getpass("IBG_POC password: "), dsn=dsn) as db:
-    with db.cursor() as c:
-        c.execute("select sys_context('USERENV','SESSION_USER'),sys_context('USERENV','CON_NAME') from dual")
-        if c.fetchone() != ("IBG_POC", os.environ["PDB"].upper()):
-            raise RuntimeError("Unexpected schema or PDB")
-        c.execute("select credential_name from user_credentials")
-        existing = {r[0] for r in c}
-        if "POLARIS_OAUTH_CRED" not in existing:
-            c.execute("""begin dbms_share.create_bearer_token_credential(
-              credential_name=>'POLARIS_OAUTH_CRED',token_endpoint=>:endpoint,
-              client_id=>:id,client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
-              token_refresh_rate=>59,grant_type=>'client_credentials'); end;""",
-              endpoint=f"https://{host}/api/catalog/v1/oauth/tokens",
-              id=input("Polaris client ID [lab-admin]: ").strip() or "lab-admin",
-              secret=getpass.getpass("Polaris OAuth secret: "))
-        if "MINIO_READ_CRED" not in existing:
-            c.execute("""begin dbms_cloud.create_credential(credential_name=>'MINIO_READ_CRED',
-              username=>'lake-reader',password=>:secret); end;""", secret=getpass.getpass("MinIO lake-reader password: "))
-        c.execute("select credential_name,enabled from user_credentials where credential_name in ('POLARIS_OAUTH_CRED','MINIO_READ_CRED')")
-        print(c.fetchall())
-```
-
-</details>
-
-<details open>
-<summary>Iceberg REST 카탈로그 마운트 SQL · <code>sql/02-mount.sql</code></summary>
-
-```sql
--- Run as IBG_POC. Args: private Polaris hostname without scheme or port, bucket region.
-whenever sqlerror exit sql.sqlcode
-set verify off
-declare
-  n number;
-begin
-  if sys_context('USERENV','SESSION_USER') <> 'IBG_POC' or sys_context('USERENV','PROXY_USER') is not null then
-    raise_application_error(-20003,'Connect directly as IBG_POC');
-  end if;
-  select count(*) into n from user_mounted_catalogs where catalog_name='ICEBERG_LAB';
-  if n=0 then
-    dbms_catalog.mount_iceberg(catalog_name=>'ICEBERG_LAB',
-      endpoint=>'https://&1/api/catalog/v1/native_catalog',
-      catalog_credential=>'POLARIS_OAUTH_CRED',data_storage_credential=>'MINIO_READ_CRED',
-      configuration=>sys.json_object_t('{"bucketRegion":"&2","namespaceSeparator":"%1F"}'),
-      enabled=>true,catalog_type=>'ICEBERG_POLARIS');
-  end if;
-end;
-/
-select catalog_name, catalog_type, is_enabled from user_mounted_catalogs where catalog_name='ICEBERG_LAB';
-select owner, table_name from table(dbms_catalog.get_tables('ICEBERG_LAB'));
-exit success
-```
-
-</details>
-
-<details open>
-<summary>스냅샷과 생성 SQL로 행·집계 조회 · <code>sql/03-read-iceberg.sql</code></summary>
-
-```sql
-whenever sqlerror exit sql.sqlcode
-set lines 220 pages 80 long 20000
-select sys_context('USERENV','SESSION_USER') login_user, sys_context('USERENV','PROXY_USER') proxy_user,
-       sys_context('USERENV','CON_NAME') pdb from dual;
-select json_value(metadata,'$.tableDetails.metadataLocationURL') metadata_uri,
-       json_value(metadata,'$.tableDetails.metadataDetails.metadata."current-snapshot-id"') snapshot_id
-from table(dbms_catalog.get_tables(catalog_name=>'ICEBERG_LAB',schema_name=>'NATIVE_POC',
-                                   table_name=>'ACCESS_TEST',column_flags=>8));
-select dbms_catalog.generate_table_select('ICEBERG_LAB','NATIVE_POC','ACCESS_TEST') generated_sql from dual;
-
-variable rows_out refcursor
-variable totals refcursor
-declare
-  stmt clob;
-begin
-  stmt:=regexp_replace(dbms_catalog.generate_table_select('ICEBERG_LAB','NATIVE_POC','ACCESS_TEST'),
-                       ';[[:space:]]*$', '');
-  open :rows_out for 'select id,item_name,quantity,status from ('||stmt||') order by id';
-  open :totals for
-    'select count(*) rows_read, sum(quantity) quantity, count(case when status=''PASS'' then 1 end) passed,
-     count(case when status=''FAIL'' then 1 end) failed from ('||stmt||')';
-end;
-/
-print rows_out
-print totals
-exit success
-```
-
-</details>
-
-<details open>
-<summary>객체 읽기·외부 테이블·Oracle 뷰 생성 SQL · <code>sql/04-objects-and-views.sql</code></summary>
-
-```sql
--- New lab objects, run once as IBG_POC. Args: regional bucket host, PARQUET_URI from seed.py.
-whenever sqlerror exit sql.sqlcode
-set verify off lines 200
-variable meta_uri varchar2(4000)
-variable parquet_uri varchar2(4000)
-begin
-  select json_value(metadata,'$.tableDetails.metadataLocationURL') into :meta_uri
-  from table(dbms_catalog.get_tables(catalog_name=>'ICEBERG_LAB',schema_name=>'NATIVE_POC',
-                                     table_name=>'ACCESS_TEST',column_flags=>8));
-  :parquet_uri := '&2';
-  if :meta_uri is null or instr(:meta_uri,'https://&1/')<>1
-     or instr(:parquet_uri,'https://&1/iceberg/')<>1 or not regexp_like(:parquet_uri,'[.]parquet$') then
-    raise_application_error(-20004,'Check the regional bucket host and PARQUET_URI');
-  end if;
-end;
-/
--- Read the actual MinIO object bytes using the S3 credential.
-select dbms_lob.getlength(b) bytes, json_value(b,'$."current-snapshot-id"') snapshot_id
-from (select dbms_cloud.get_object(credential_name=>'MINIO_READ_CRED',object_uri=>:meta_uri) b from dual);
-
--- Bind the entire Iceberg snapshot through its metadata file.
-begin
-  execute immediate q'~create table XT_ACCESS_ICEBERG
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
-com.oracle.bigdata.credential.name=MINIO_READ_CRED
-com.oracle.bigdata.fileformat=parquet
-com.oracle.bigdata.access_protocol=iceberg
-    ) location (~' || dbms_assert.enquote_literal('iceberg:'||:meta_uri) || '))';
-end;
-/
-create view V_ACCESS_TEST as
-select id,item_name,quantity,status from XT_ACCESS_ICEBERG;
-
--- Bind just one Parquet object as an independent external table.
-begin
-  execute immediate q'~create table XT_ACCESS_FILE
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
-com.oracle.bigdata.credential.name=MINIO_READ_CRED
-com.oracle.bigdata.fileformat=parquet
-    ) location (~' || dbms_assert.enquote_literal(:parquet_uri) || '))';
-end;
-/
-create view V_ACCESS_FILE as
-select id,item_name,quantity,status from XT_ACCESS_FILE;
-
-select * from V_ACCESS_TEST order by id;
-select status,count(*) rows_read,sum(quantity) quantity from V_ACCESS_TEST group by status order by status;
-select count(*) file_rows,sum(quantity) file_quantity from V_ACCESS_FILE;
-exit success
-```
-
-</details>
+| 구성 단계 | README 안의 원문 |
+| --- | --- |
+| 공통 설정 | [lab.env.example](#code-lab-env) · [common.sh](#code-common) |
+| 사설 DNS·TLS | [dns.sh](#code-dns) · [resolver.sh](#code-resolver) · [tls-csr.sh](#code-tls-csr) · [check-dns-tls.sh](#code-check-dns-tls) |
+| MinIO·Polaris·예제 데이터 | [services.sh](#code-services) · [storage.sh](#code-storage) · [seed.py](#code-seed) |
+| DBA 설정 | [00-preflight.sql](#code-00-preflight) · [oracle-packages.sh](#code-oracle-packages) · [01-dba.sql](#code-01-dba) · [wallet.sql](#code-wallet) · [https-ace.sql](#code-https-ace) · [05-data-pump-dir.sql](#code-05-data-pump-dir) |
+| 카탈로그·외부 테이블·뷰 | [credentials.py](#code-credentials) · [02-mount.sql](#code-02-mount) · [03-read-iceberg.sql](#code-03-read-iceberg) · [04-objects-and-views.sql](#code-04-objects-and-views) |
 
 <a id="operations"></a>
 
