@@ -1,56 +1,50 @@
--- IBG_POC에서 최초 한 번 실행한다. 새로 생성한 데이터는 아래 Parquet 주소에 seed.py가 출력한 PARQUET_URI를 넣는다.
-whenever sqlerror exit sql.sqlcode
-set verify off lines 200
-variable meta_uri varchar2(4000)
-variable parquet_uri varchar2(4000)
-begin
-  if sys_context('USERENV','CON_NAME') <> 'ORCLPDB2' or sys_context('USERENV','SESSION_USER') <> 'IBG_POC' then
-    raise_application_error(-20003,'Connect as IBG_POC in ORCLPDB2');
-  end if;
-  select json_value(metadata,'$.tableDetails.metadataLocationURL') into :meta_uri
-  from table(dbms_catalog.get_tables(catalog_name=>'MINIO_NATIVE_ONPREM',schema_name=>'NATIVE_POC',
-                                     table_name=>'ACCESS_TEST',column_flags=>8));
-  :parquet_uri := 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet';
-  if :meta_uri is null or instr(:meta_uri,'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/')<>1
-     or instr(:parquet_uri,'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/')<>1 or not regexp_like(:parquet_uri,'[.]parquet$') then
-    raise_application_error(-20004,'Check the regional bucket host and PARQUET_URI');
-  end if;
-end;
-/
--- MinIO 읽기 자격 증명으로 메타데이터 객체를 받아 바이트 수와 스냅샷 ID를 확인한다.
-select dbms_lob.getlength(b) bytes, json_value(b,'$."current-snapshot-id"') snapshot_id
-from (select dbms_cloud.get_object(credential_name=>'NATIVE_MINIO_CRED',object_uri=>:meta_uri) b from dual);
+-- IBG_POC / ORCLPDB2. 외부 테이블과 뷰를 처음 만들 때 한 번 실행한다.
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+SET DEFINE ON
+SET VERIFY OFF
+SHOW CON_NAME
+-- 이번 스냅샷의 실제 메타데이터 주소를 받아 다음 SELECT와 CREATE TABLE에 사용한다.
+DEFINE metadata_uri = MISSING_METADATA
+COLUMN metadata_uri NEW_VALUE metadata_uri
+SELECT metadata_uri
+FROM (
+  SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri
+  FROM TABLE(DBMS_CATALOG.GET_TABLES(catalog_name => 'MINIO_NATIVE_ONPREM',
+           schema_name => 'NATIVE_POC', table_name => 'ACCESS_TEST', column_flags => 8))
+)
+WHERE REGEXP_LIKE(metadata_uri,
+  '^https://iceberg-native-poc[.]s3[.]us-east-1[.]amazonaws[.]com/iceberg/NATIVE_POC/ACCESS_TEST/metadata/[[:alnum:]_.-]+[.]metadata[.]json$', 'c');
 
--- 이 메타데이터 파일이 가리키는 Iceberg 스냅샷 전체를 외부 테이블로 연결한다.
-begin
-  execute immediate q'~create table XT_ACCESS_ICEBERG
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
+SELECT LENGTH(metadata_blob) AS metadata_bytes,
+       JSON_VALUE(metadata_blob, '$."current-snapshot-id"') AS snapshot_id
+FROM (SELECT DBMS_CLOUD.GET_OBJECT(
+        credential_name => 'NATIVE_MINIO_CRED', object_uri => '&metadata_uri') AS metadata_blob FROM dual);
+
+-- 이 테이블은 위 메타데이터가 가리킨 스냅샷에 고정된다.
+CREATE TABLE XT_ACCESS_ICEBERG (
+  id NUMBER(20), item_name VARCHAR2(4000 BYTE), quantity NUMBER(20), status VARCHAR2(4000 BYTE)
+) ORGANIZATION EXTERNAL (
+  TYPE ORACLE_BIGDATA DEFAULT DIRECTORY ICEBERG_LAB_LOG
+  ACCESS PARAMETERS (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
 com.oracle.bigdata.access_protocol=iceberg
-    ) location (~' || dbms_assert.enquote_literal('iceberg:'||:meta_uri) || '))';
-end;
-/
-create view V_ACCESS_TEST as
-select id,item_name,quantity,status from XT_ACCESS_ICEBERG;
+  )
+  LOCATION ('iceberg:&metadata_uri')
+);
+CREATE VIEW V_ACCESS_TEST AS SELECT id, item_name, quantity, status FROM XT_ACCESS_ICEBERG;
+UNDEFINE metadata_uri
+COLUMN metadata_uri CLEAR
 
--- 이 외부 테이블과 뷰는 지정한 Parquet 객체 한 개를 읽는다.
-begin
-  execute immediate q'~create table XT_ACCESS_FILE
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
+-- 이 테이블은 검증 VM의 Parquet 파일 하나를 읽는다. 새 데이터셋에서는 seed.py가 출력한 URI를 쓴다.
+CREATE TABLE XT_ACCESS_FILE (
+  id NUMBER(20), item_name VARCHAR2(4000 BYTE), quantity NUMBER(20), status VARCHAR2(4000 BYTE)
+) ORGANIZATION EXTERNAL (
+  TYPE ORACLE_BIGDATA DEFAULT DIRECTORY ICEBERG_LAB_LOG
+  ACCESS PARAMETERS (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
-    ) location (~' || dbms_assert.enquote_literal(:parquet_uri) || '))';
-end;
-/
-create view V_ACCESS_FILE as
-select id,item_name,quantity,status from XT_ACCESS_FILE;
-
-select * from V_ACCESS_TEST order by id;
-select status,count(*) rows_read,sum(quantity) quantity from V_ACCESS_TEST group by status order by status;
-select count(*) file_rows,sum(quantity) file_quantity from V_ACCESS_FILE;
-exit success
+  )
+  LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet')
+);
+CREATE VIEW V_ACCESS_FILE AS SELECT id, item_name, quantity, status FROM XT_ACCESS_FILE;

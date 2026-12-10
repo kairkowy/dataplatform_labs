@@ -1,24 +1,28 @@
--- ORCLPDB2에 IBG_POC로 직접 접속한다. 마운트가 이미 있으면 기존 설정을 사용한다.
-whenever sqlerror exit sql.sqlcode
-set verify off
-declare
-  n number;
-begin
-  if sys_context('USERENV','SESSION_USER') <> 'IBG_POC' or sys_context('USERENV','PROXY_USER') is not null
-     or sys_context('USERENV','CON_NAME') <> 'ORCLPDB2' then
-    raise_application_error(-20003,'Connect directly as IBG_POC');
-  end if;
-  select count(*) into n from user_mounted_catalogs where catalog_name='MINIO_NATIVE_ONPREM';
-  if n=0 then
-    -- catalog_credential은 Polaris OAuth 토큰용이고 data_storage_credential은 MinIO S3 서명용이다.
-    dbms_catalog.mount_iceberg(catalog_name=>'MINIO_NATIVE_ONPREM',
-      endpoint=>'https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog',
-      catalog_credential=>'NATIVE_POLARIS_SERVICE_CRED',data_storage_credential=>'NATIVE_MINIO_CRED',
-      configuration=>sys.json_object_t('{"bucketRegion":"us-east-1","namespaceSeparator":"%1F"}'),
-      enabled=>true,catalog_type=>'ICEBERG_POLARIS');
-  end if;
-end;
+-- ORCLPDB2에 직접 로그인한 IBG_POC에서 실행한다.
+SHOW USER
+SHOW CON_NAME
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+DECLARE
+  n NUMBER;
+BEGIN
+  IF SYS_CONTEXT('USERENV','SESSION_USER') <> 'IBG_POC'
+     OR SYS_CONTEXT('USERENV','CON_NAME') <> 'ORCLPDB2'
+     OR SYS_CONTEXT('USERENV','PROXY_USER') IS NOT NULL THEN
+    RAISE_APPLICATION_ERROR(-20003,'Connect directly as IBG_POC in ORCLPDB2');
+  END IF;
+  SELECT COUNT(*) INTO n FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+  IF n = 0 THEN
+    -- Polaris에는 Bearer 토큰을, MinIO에는 S3 서명 키를 사용한다.
+    DBMS_CATALOG.MOUNT_ICEBERG(
+      catalog_name            => 'MINIO_NATIVE_ONPREM',
+      endpoint                => 'https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog',
+      catalog_credential      => 'NATIVE_POLARIS_SERVICE_CRED',
+      data_storage_credential => 'NATIVE_MINIO_CRED',
+      configuration           => SYS.JSON_OBJECT_T('{"bucketRegion":"us-east-1","namespaceSeparator":"%1F"}'),
+      enabled                 => TRUE,
+      catalog_type            => 'ICEBERG_POLARIS');
+  END IF;
+END;
 /
-select catalog_name, catalog_type, is_enabled from user_mounted_catalogs where catalog_name='MINIO_NATIVE_ONPREM';
-select owner, table_name from table(dbms_catalog.get_tables('MINIO_NATIVE_ONPREM'));
-exit success
+SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+SELECT owner, table_name FROM TABLE(DBMS_CATALOG.GET_TABLES('MINIO_NATIVE_ONPREM'));

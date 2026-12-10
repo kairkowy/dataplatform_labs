@@ -10,6 +10,7 @@ Oracle에서 현재 Iceberg 스냅샷을 조회하고, Iceberg 테이블과 개�
 | --- | --- | --- |
 | 새 환경 구축 | [서버와 포트](#topology) → [0. 오프라인 준비](#prepare) → [1. 사설 DNS 구성](#dns) → [2. TLS](#tls) → [3. 오브젝트 스토리지 서비스 구성](#minio) → [4. Polaris 구성](#polaris) → [5. 예제 데이터](#seed) | 두 버킷 이름이 같은 사설 IP로 해석되고 작성기가 `METADATA`와 `PARQUET_URI`를 출력한다. |
 | Oracle 구성 및 조회 | [6. Oracle DB 서버 구성](#oracle) → [7. 카탈로그·파일 조회](#queries) → [8. 결과 확인](#result) | 직접 로그인한 `IBG_POC`에서 두 뷰가 각각 5행·합계 1500을 반환한다. |
+| 기존 DB에서 바로 조회 | [SQL*Plus 접속과 기본 SELECT](#live-sql) | 두 뷰의 상세 행과 수량을 확인한다. |
 | 이미 구축된 VM 운영 | [실제 서비스 시작·중지·재시작](#operations) | VM별 서비스 상태와 재기동 후 조회 결과를 확인한다. |
 | 오류 진단 또는 예제 코드 확인 | [증상별 점검](#troubleshooting) · [파일별 코드 위치](#sources) | 실패한 단계의 확인 명령과 사용한 파일을 같은 페이지에서 대조한다. |
 
@@ -67,22 +68,33 @@ Oracle에서 현재 Iceberg 스냅샷을 조회하고, Iceberg 테이블과 개�
 
 ## 이미 구성된 DB에서 바로 조회하기
 
-DB서버 VM `db-26-2`에서 실행한다. Oracle이 비밀번호를 묻는다.
+DB서버 VM `db-26-2`의 OS 계정 `oracle`로 터미널을 연다. `@sql/…`로 파일을 실행하려면 저장소 루트에서 SQL*Plus를 시작한다.
 
 ```bash
-sudo -iu oracle
 export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
-/home/oracle/app/product/oracle/dbhome/bin/sqlplus -L 'IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com'
+export ORACLE_SID=orcl
+export PATH="$ORACLE_HOME/bin:$PATH"
+sqlplus /nolog
 ```
+
+SQL*Plus의 `SQL>`에서 아래 명령을 실행하고 DB 비밀번호를 입력한다. 이미 DBA 세션을 열어 두었다면 같은 프롬프트에서 `CONNECT`부터 실행할 수 있다.
 
 ```sql
+CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
 SHOW USER
 SHOW CON_NAME
-SELECT id, item_name, quantity, status FROM IBG_POC.V_ACCESS_TEST ORDER BY id;
-SELECT COUNT(*) AS rows_read, SUM(quantity) AS quantity FROM IBG_POC.V_ACCESS_FILE;
 ```
 
-기대값은 `USER=IBG_POC`, `CON_NAME=ORCLPDB2`, 5행·합계 1500이다. 마운트 이름은 `MINIO_NATIVE_ONPREM`이다.
+`USER is "IBG_POC"`, `CON_NAME = ORCLPDB2`가 접속 결과다. 아래에서 `SQL>` 문자는 입력하지 않는다.
+
+검증 VM에는 두 뷰가 이미 있다. 다음 두 문장을 그대로 실행한다.
+
+```sql
+SELECT id, item_name, quantity, status FROM v_access_test ORDER BY id;
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file;
+```
+
+첫 쿼리는 5행, 두 번째는 `5 / 1500`을 반환한다. 상태별 합계까지 보려면 같은 세션에서 `@sql/06-query-views.sql`을 실행한다. [조회 SQL 전체](#code-06-query-views)
 
 <a id="prepare"></a>
 
@@ -96,7 +108,7 @@ SELECT COUNT(*) AS rows_read, SUM(quantity) AS quantity FROM IBG_POC.V_ACCESS_FI
 | DNS | `dnsmasq` RPM과 종속 패키지 |
 | MinIO | OS·CPU에 맞는 승인된 `minio`, `mc` 실행 파일, 쓰기 가능한 데이터 볼륨 `/data/minio` |
 | Polaris | Apache Polaris 1.6.0 binary tgz, JDK 21, Python 3.11+ 및 전이 의존성까지 받은 wheelhouse. 검증 환경의 `pyiceberg==0.12.0`, `pyarrow==26.0.1`, `requests` |
-| DB | 해당 RU의 Oracle Home·SQL*Plus·orapki, Python 및 `oracledb` wheel과 종속 파일 |
+| DB | 해당 RU의 Oracle Home·SQL*Plus·orapki |
 
 Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으로 확인할 수 있다. [Polaris 1.6.0 배포본](https://polaris.apache.org/downloads/1.6.0/) · [MinIO 서버 설정](https://github.com/minio/minio/blob/master/docs/config/README.md)
 
@@ -863,52 +875,73 @@ for task in table.scan().plan_files():
 
 ## 6. Oracle DB 서버 구성
 
-DB서버 VM `db-26-2`(`10.0.19.2`)에 Oracle 패키지, TLS Wallet과 네트워크 권한을 구성한다. 셸 명령은 이 서버의 저장소 루트에서 OS 계정 `oracle`로 실행한다. SQL*Plus 예제는 DBA 작업과 애플리케이션 소유자 작업을 나눠 실행한다. 인스턴스는 `orcl`, PDB는 `ORCLPDB2`, 리스너는 `LISTENER`다.
+DB서버 VM `db-26-2`(`10.0.19.2`)에서 OS 계정 `oracle`로 진행한다. 기존 검증 환경에서 데이터만 볼 때는 [바로 조회](#live-sql)로 이동한다.
 
-### 6-1. 설치 상태 확인
+### 6-1. SYSDBA 접속과 설치 상태 확인
+
+저장소 루트의 OS 셸에서 다음을 실행한다.
 
 ```bash
 export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
 export ORACLE_SID=orcl
-export PATH="/home/oracle/app/product/oracle/dbhome/bin:$PATH"
-lsnrctl services
-sqlplus -L '/ as sysdba' @sql/00-preflight.sql
+export PATH="$ORACLE_HOME/bin:$PATH"
+sqlplus / as sysdba
 ```
 
-`CDB$ROOT`와 대상 PDB에 `C##CLOUD$SERVICE.DBMS_CLOUD`, `C##ADP$SERVICE.DBMS_CATALOG`, `C##ADP$SERVICE.DBMS_SHARE`가 있고 패키지와 본문이 `VALID`여야 한다. 대상 PDB는 `READ WRITE`여야 한다. `DBMS_CATALOG`을 포함한 Data Studio 설치는 23.26.2부터 제공되며, 원 실습은 23.26.4에서 수행했다. [Oracle Data Studio 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/data-studio-family-packages.html)
+이제 `SQL>`에서 실행한다. `00-preflight.sql`은 `CDB$ROOT`와 `ORCLPDB2`의 패키지와 Wallet을 조회하고 루트로 돌아온다.
 
-패키지가 빠진 **새 실습 CDB**에서는 Oracle Home에 포함된 스크립트를 사용한다. 아래 명령은 순서대로 `catclouduser.sql`, `dbms_cloud_install.sql`, `data_studio_install.sql`을 catcon으로 실행하며 각 단계의 로그를 확인한다. 이 설치는 CDB와 PDB들에 영향을 주므로 기존 DB에서는 해당 RU와 설치 범위를 DBA가 정한다. 이미 유효한 환경은 Wallet 단계로 간다. [Oracle DBMS_CLOUD 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/installing-dbms_cloud.html)
+```sql
+SHOW USER
+SHOW CON_NAME
+@sql/00-preflight.sql
+```
+
+`ORCLPDB2`가 `READ WRITE`이고 `DBMS_CLOUD`, `DBMS_SHARE`, `DBMS_CATALOG`의 명세와 본문이 두 컨테이너에서 모두 `VALID`이면 6-2로 간다. 패키지가 없는 **신규 실습 CDB**에서는 별도 OS 셸에서 다음 설치를 진행한 뒤 SQL*Plus에서 `@sql/00-preflight.sql`을 다시 실행한다. catcon은 CDB 및 PDB에 적용된다. [Oracle DBMS_CLOUD 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/installing-dbms_cloud.html) · [Data Studio 설치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/data-studio-family-packages.html)
 
 ```bash
 bash scripts/oracle-packages.sh
-sqlplus -L '/ as sysdba' @sql/00-preflight.sql
 ```
 
 <a id="src-dba"></a>
 
 <a id="code-00-preflight"></a>
 
-#### 버전·PDB·패키지 검사 SQL · `sql/00-preflight.sql`
+#### 버전·PDB·패키지 조회 · `sql/00-preflight.sql`
 
 ```sql
-whenever sqlerror exit sql.sqlcode
-set lines 200 pages 70
--- CDB 루트에서 버전과 대상 PDB의 열림 상태를 확인한다.
-select sys_context('USERENV','CON_NAME') container_name from dual;
-select banner_full from v$version;
-select name, open_mode from v$pdbs order by con_id;
--- 패키지 명세와 본문이 모두 VALID인지 컨테이너별로 확인한다.
-select con_id, owner, object_name, object_type, status from cdb_objects
-where object_name in ('DBMS_CLOUD','DBMS_SHARE','DBMS_CATALOG')
-and object_type in ('PACKAGE','PACKAGE BODY') order by con_id, object_name, object_type;
-select property_name, property_value from database_properties where property_name='SSL_WALLET';
-select patch_id, status, action, action_time from dba_registry_sqlpatch order by action_time desc;
-exit success
+-- DB서버에서 sqlplus / as sysdba로 접속한 뒤 실행한다.
+SET LINESIZE 180 PAGESIZE 100
+COLUMN container_name FORMAT A12
+COLUMN owner FORMAT A20
+COLUMN object_name FORMAT A16
+COLUMN root_wallet FORMAT A50
+COLUMN pdb_wallet FORMAT A50
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+SHOW CON_NAME
+SELECT banner_full FROM v$version;
+SELECT name, open_mode FROM v$pdbs WHERE name = 'ORCLPDB2';
+
+-- 루트와 실습 PDB에서 세 패키지의 명세와 본문이 모두 VALID인지 확인한다.
+SELECT c.name AS container_name, o.owner, o.object_name, o.object_type, o.status
+FROM cdb_objects o JOIN v$containers c ON c.con_id = o.con_id
+WHERE c.name IN ('CDB$ROOT', 'ORCLPDB2')
+  AND o.object_name IN ('DBMS_CLOUD', 'DBMS_SHARE', 'DBMS_CATALOG')
+  AND o.object_type IN ('PACKAGE', 'PACKAGE BODY')
+ORDER BY c.name, o.object_name, o.object_type;
+
+SELECT patch_id, status, action, action_time
+FROM dba_registry_sqlpatch ORDER BY action_time DESC;
+-- Wallet은 컨테이너별 설정이다. 두 컨테이너의 현재 경로를 확인한다.
+SELECT property_value AS root_wallet FROM database_properties WHERE property_name = 'SSL_WALLET';
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+SELECT property_value AS pdb_wallet FROM database_properties WHERE property_name = 'SSL_WALLET';
+SELECT username FROM dba_users WHERE username = 'IBG_POC';
+ALTER SESSION SET CONTAINER = CDB$ROOT;
 ```
 
 <a id="code-oracle-packages"></a>
 
-#### Oracle Home에 포함된 패키지 설치 · `scripts/oracle-packages.sh`
+#### 오프라인 패키지 설치 · `scripts/oracle-packages.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -932,380 +965,415 @@ for file in catclouduser.sql dbms_cloud_install.sql data_studio_install.sql; do
 done
 ```
 
-### 6-2. 아웃바운드 HTTPS용 Wallet
+### 6-2. HTTPS Wallet과 로그 디렉터리
 
-DB서버 VM에서 [DNS·TLS 확인](#dns)을 먼저 통과한다. `00-preflight.sql`과 대상 PDB의 `DATABASE_PROPERTIES`에서 `SSL_WALLET`을 확인한다. 기존 Wallet 경로가 있으면 이를 `WALLET_DIR`에 넣고 기존 인증서에 실습 CA를 추가한다. 다음은 **새 Wallet** 예제다. Oracle OS 계정이 해당 디렉터리에 쓸 수 있어야 한다.
-
-```bash
-install -d -m 0700 "/home/oracle/wallets/ssl"
-test -f "/home/oracle/wallets/ssl/ewallet.p12" || orapki wallet create -wallet "/home/oracle/wallets/ssl" -auto_login
-# 신규 Wallet에 CA가 없을 때 실행
-orapki wallet add -wallet "/home/oracle/wallets/ssl" -trusted_cert -cert "/home/oracle/native-iceberg-poc/certs/native-poc-ca.crt"
-orapki wallet display -wallet "/home/oracle/wallets/ssl" -summary
-```
-
-패스워드는 프롬프트에서 입력한다. 여러 CA를 사용하면 루트와 필요한 중간 CA의 공개 인증서를 파일별로 추가한다. 다음 단계가 `SSL_WALLET`에 지정하는 값은 서버 측 절대 경로다. 별도의 클라이언트 인증서를 사용하지 않는 이 실습에서는 CA 신뢰로 서버를 검증한다. [Oracle DBMS_CLOUD 구성 검증](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
-
-### 6-3. PDB 사용자와 루트·PDB 권한
-
-`SYSDBA`로 대상 PDB에 접속한다. 아래 `ORCLPDB2` 및 `USERS`를 실제 PDB·실습용 테이블스페이스 이름으로 바꾼다. **신규 사용자**일 때만 아래를 실행한다. SQL*Plus `PASSWORD`가 새 패스워드를 두 번 묻는다.
-
-```sql
-ALTER SESSION SET CONTAINER=ORCLPDB2;
-CREATE USER IBG_POC NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 100M ON USERS;
-PASSWORD IBG_POC
-EXIT
-```
-
-새 루트 세션에서 스크립트를 실행한다. Wallet 경로가 기존 값과 다르면 멈추므로 먼저 운영자가 올바른 경로를 확인한다.
+별도 OS 셸에서 `oracle`로 실행한다. 검증 환경의 Wallet은 `/home/oracle/wallets/ssl`이다. 기존 환경에서는 `orapki wallet display`로 내부 CA를 먼저 확인한다. 새 Wallet 또는 해당 CA가 없는 Wallet에만 `add`를 실행한다.
 
 ```bash
-install -d -m 0700 "/home/oracle/iceberg-lab/external-logs"
-sqlplus -L '/ as sysdba' @sql/01-dba.sql
+install -d -m 0700 /home/oracle/iceberg-lab/external-logs
+install -d -m 0700 /home/oracle/wallets/ssl
+test -f /home/oracle/wallets/ssl/ewallet.p12 || orapki wallet create -wallet /home/oracle/wallets/ssl -auto_login
+orapki wallet display -wallet /home/oracle/wallets/ssl -summary
+# 해당 CA가 없을 때 한 번 실행한다.
+orapki wallet add -wallet /home/oracle/wallets/ssl -trusted_cert -cert /home/oracle/native-iceberg-poc/certs/native-poc-ca.crt
 ```
 
-스크립트는 루트의 `C##CLOUD$SERVICE`, PDB의 서비스 계정과 `IBG_POC`에 세 FQDN의 443 `HTTP` ACE를 구성한다. 전송은 HTTPS다. PDB 사용자에게 패키지 실행 및 테이블·뷰·갱신 작업 생성 권한을 준다. 외부 테이블의 `DEFAULT DIRECTORY`는 전용 `ICEBERG_LAB_LOG`로 지정한다. Oracle OS 계정의 디렉터리 쓰기 권한과 PDB 사용자의 `READ`, `WRITE`가 모두 필요하다. 이 RU에서는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`에 `logdir`를 지정해도 `DATA_PUMP_DIR` 확인에서 `ORA-06564`가 재현됐다. 7-3단계는 `DBMS_CLOUD.GET_OBJECT`로 객체를 읽고, 전용 디렉터리를 명시한 `ORGANIZATION EXTERNAL TYPE ORACLE_BIGDATA` DDL로 두 테이블을 만든다. 실제 PDB에서 이 경로를 검증했다. [Oracle 서비스 계정 ACE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/configure-dateabase-aces-for-dbms_cloud.html) · [DBMS_CLOUD 형식 옵션](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_cloud.html)
-
-기본 디렉터리를 사용하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE` 예제는 [DATA_PUMP_DIR 설정](#datapump)에서 실행한다.
-
-<a id="code-01-dba"></a>
-
-#### DBA 설정과 대상 PDB 권한 부여 SQL · `sql/01-dba.sql`
+6-1의 `ROOT_WALLET` 또는 `PDB_WALLET`이 비어 있으면 SYSDBA의 `SQL>`에서 **해당 컨테이너의 두 줄만** 실행한다. 값이 있으면 표시된 Wallet에 내부 CA가 등록되어 있는지 확인한다. 검증 VM은 두 컨테이너 모두 이미 설정되어 있다. [Oracle Wallet 검증](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
 
 ```sql
--- SYSDBA로 CDB$ROOT에서 시작한다. 공통 서비스 계정에 필요한 Wallet과 호스트 ACE를 먼저 설정한다.
-whenever sqlerror exit sql.sqlcode rollback
-set verify off serveroutput on
-begin
-  if sys_context('USERENV','CON_NAME') <> 'CDB$ROOT' then
-    raise_application_error(-20001,'Start in CDB$ROOT');
-  end if;
-end;
-/
-@@wallet.sql
-@@https-ace.sql
-alter session set container=ORCLPDB2;
-@@wallet.sql
--- 여기서부터 ORCLPDB2의 로컬 사용자 IBG_POC에 패키지 실행 권한과 실습 객체 생성 권한을 부여한다.
-grant create session, create table, create view, create job to IBG_POC;
-grant ADPUSER to IBG_POC;
-grant execute on C##CLOUD$SERVICE.DBMS_CLOUD to IBG_POC;
-grant execute on C##ADP$SERVICE.DBMS_CATALOG to IBG_POC;
-grant execute on C##ADP$SERVICE.DBMS_SHARE to IBG_POC;
-declare
-  existing_path varchar2(4000);
-begin
-  select max(directory_path) into existing_path from dba_directories where directory_name='ICEBERG_LAB_LOG';
-  if existing_path is null then
-    execute immediate 'create directory ICEBERG_LAB_LOG as '||dbms_assert.enquote_literal('/home/oracle/iceberg-lab/external-logs');
-  elsif existing_path <> '/home/oracle/iceberg-lab/external-logs' then
-    raise_application_error(-20005,'Existing ICEBERG_LAB_LOG points to a different path');
-  end if;
-end;
-/
--- 외부 테이블 로그를 쓸 디렉터리다. 실제 OS 경로에도 Oracle 계정의 쓰기 권한이 필요하다.
-grant read, write on directory ICEBERG_LAB_LOG to IBG_POC;
-@@https-ace.sql
-select host, lower_port, upper_port, principal, privilege from dba_host_aces
-where principal in ('IBG_POC','C##CLOUD$SERVICE')
-and host in ('polaris-443.native-iceberg.test','iceberg-native-poc.s3.amazonaws.com','iceberg-native-poc.s3.us-east-1.amazonaws.com') order by host,principal,privilege;
-exit success
+-- ROOT_WALLET이 비어 있을 때
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+@sql/wallet.sql
+
+-- PDB_WALLET이 비어 있을 때
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+@sql/wallet.sql
 ```
 
 <a id="code-wallet"></a>
 
-#### DBA 스크립트에서 호출하는 Wallet 설정 · `sql/wallet.sql`
+#### 현재 컨테이너의 Wallet 설정 · `sql/wallet.sql`
 
 ```sql
-declare
-  current_path varchar2(4000);
-begin
-  -- 현재 컨테이너에서 HTTPS 인증서 검증에 사용할 Wallet 경로를 확인한다.
-  select max(property_value) into current_path from database_properties where property_name='SSL_WALLET';
-  if current_path is null then
-    execute immediate 'alter database property set SSL_WALLET=' || dbms_assert.enquote_literal('/home/oracle/wallets/ssl');
-  -- 다른 Wallet을 사용하는 컨테이너라면 중단한다. 해당 Wallet에 내부 CA를 등록할지 먼저 확인한다.
-  elsif rtrim(current_path,'/') <> rtrim('/home/oracle/wallets/ssl','/') then
-    raise_application_error(-20002,'Use the current SSL_WALLET directory and import the lab CA there');
-  end if;
-end;
-/
+-- SYSDBA 전용. 현재 컨테이너의 SSL_WALLET이 비어 있고 내부 CA 등록을 마친 경우에 실행한다.
+SHOW CON_NAME
+ALTER DATABASE PROPERTY SET SSL_WALLET = '/home/oracle/wallets/ssl';
+-- 루트와 ORCLPDB2 각각에서 적용 결과를 확인한다.
+SELECT property_name, property_value FROM database_properties WHERE property_name = 'SSL_WALLET';
+```
+
+### 6-3. 실습 사용자, 디렉터리 권한과 HTTPS ACL
+
+6-1의 사용자 조회가 0행인 신규 환경에서만 다음 SQL을 실행한다. `PASSWORD` 명령이 새 비밀번호를 두 번 묻는다.
+
+```sql
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+CREATE USER IBG_POC NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 100M ON USERS;
+PASSWORD IBG_POC
+```
+
+이어서 SYSDBA의 `SQL>`에서 다음 파일을 실행한다. 스크립트가 루트의 공통 서비스 계정에 먼저 권한을 주고, `ORCLPDB2`로 이동해 서비스 계정과 `IBG_POC`에 필요한 권한을 준다. 마지막 세션 위치는 `ORCLPDB2`다.
+
+```sql
+@sql/01-dba.sql
+SHOW CON_NAME
+SELECT directory_path FROM dba_directories WHERE directory_name = 'ICEBERG_LAB_LOG';
+```
+
+출력 경로가 `/home/oracle/iceberg-lab/external-logs`이고 앞서 준비한 전용 로그 디렉터리임을 확인한 뒤 실행한다.
+
+```sql
+GRANT READ, WRITE ON DIRECTORY ICEBERG_LAB_LOG TO IBG_POC;
+```
+
+`https-ace.sql`의 인수는 권한을 받을 계정이다. `01-dba.sql`이 세 호스트의 HTTPS 443 ACE에 적용할 계정을 지정한다. [Oracle 서비스 계정 ACE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/configure-dateabase-aces-for-dbms_cloud.html)
+
+<a id="code-01-dba"></a>
+
+#### 루트와 PDB의 권한 구성 · `sql/01-dba.sql`
+
+```sql
+-- sqlplus / as sysdba 세션에서 실행한다. IBG_POC와 로그의 OS 디렉터리를 먼저 준비한다.
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+SHOW CON_NAME
+-- 루트에서는 DBMS_CLOUD 공통 서비스 계정만 HTTPS 권한을 받는다.
+@@https-ace.sql C##CLOUD$SERVICE
+
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+SHOW CON_NAME
+GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE JOB TO IBG_POC;
+GRANT ADPUSER TO IBG_POC;
+GRANT EXECUTE ON C##CLOUD$SERVICE.DBMS_CLOUD TO IBG_POC;
+GRANT EXECUTE ON C##ADP$SERVICE.DBMS_CATALOG TO IBG_POC;
+GRANT EXECUTE ON C##ADP$SERVICE.DBMS_SHARE TO IBG_POC;
+
+-- 새 PDB에 로그 디렉터리 객체를 만든다. 기존 객체는 원래 경로를 유지한다.
+CREATE DIRECTORY IF NOT EXISTS ICEBERG_LAB_LOG AS '/home/oracle/iceberg-lab/external-logs';
+SELECT directory_path FROM dba_directories WHERE directory_name = 'ICEBERG_LAB_LOG';
+-- 위 경로를 확인한 뒤 README의 GRANT READ, WRITE 문을 직접 실행한다.
+
+-- 이 PDB에서는 서비스 계정과 직접 로그인할 실습 계정에 각각 적용한다.
+@@https-ace.sql C##CLOUD$SERVICE
+@@https-ace.sql IBG_POC
+SELECT host, principal, privilege, lower_port, upper_port
+FROM dba_host_aces
+WHERE principal IN ('C##CLOUD$SERVICE', 'IBG_POC') AND privilege = 'HTTP'
+  AND lower_port = 443 AND upper_port = 443
+  AND host IN ('polaris-443.native-iceberg.test', 'iceberg-native-poc.s3.amazonaws.com',
+               'iceberg-native-poc.s3.us-east-1.amazonaws.com')
+ORDER BY host, principal;
 ```
 
 <a id="code-https-ace"></a>
 
-#### 세 호스트에 HTTPS 443 ACE를 부여하는 SQL · `sql/https-ace.sql`
+#### HTTPS 호스트 ACE 패키지 호출 · `sql/https-ace.sql`
 
 ```sql
-declare
-  n number;
-begin
-  if sys_context('USERENV','CON_NAME') not in ('CDB$ROOT','ORCLPDB2') then
-    raise_application_error(-20006,'Run in CDB$ROOT or ORCLPDB2');
-  end if;
-  -- 루트는 공통 서비스 계정, ORCLPDB2는 서비스 계정과 IBG_POC에 적용한다.
-  for target in (select h.column_value host, u.column_value grantee from table(sys.odcivarchar2list(
-      'polaris-443.native-iceberg.test','iceberg-native-poc.s3.amazonaws.com','iceberg-native-poc.s3.us-east-1.amazonaws.com')) h
-      cross join table(sys.odcivarchar2list('C##CLOUD$SERVICE','IBG_POC')) u
-      where u.column_value='C##CLOUD$SERVICE' or sys_context('USERENV','CON_NAME')='ORCLPDB2') loop
-    -- HTTP는 Oracle ACE 권한명이다. 실제 요청은 명시한 세 호스트의 HTTPS 443으로 제한한다.
-    select count(*) into n from dba_host_aces where host=target.host
-      and lower_port=443 and upper_port=443 and principal=target.grantee
-      and privilege='HTTP' and grant_type='GRANT' and inverted_principal='NO'
-      and start_date is null and end_date is null;
-    if n=0 then
-      dbms_network_acl_admin.append_host_ace(host=>target.host,lower_port=>443,upper_port=>443,
-        ace=>xs$ace_type(privilege_list=>xs$name_list('http'),principal_name=>target.grantee,
-                         principal_type=>xs_acl.ptype_db));
-    end if;
-  end loop;
-  commit;
-end;
+-- 01-dba.sql이 현재 컨테이너와 대상 계정을 지정한다. 첫 번째 인수가 권한을 받을 계정이다.
+-- HTTP는 Oracle 권한명이며, 세 호스트의 TCP 443에만 적용한다. 일치하는 기존 권한은 Oracle이 건너뛴다.
+BEGIN
+  FOR target IN (
+    SELECT column_value AS host FROM TABLE(SYS.ODCIVARCHAR2LIST(
+      'polaris-443.native-iceberg.test',
+      'iceberg-native-poc.s3.amazonaws.com',
+      'iceberg-native-poc.s3.us-east-1.amazonaws.com'))
+  ) LOOP
+    DBMS_NETWORK_ACL_ADMIN.APPEND_HOST_ACE(
+      host       => target.host,
+      lower_port => 443,
+      upper_port => 443,
+      ace        => XS$ACE_TYPE(privilege_list => XS$NAME_LIST('http'),
+                                principal_name => '&1',
+                                principal_type => XS_ACL.PTYPE_DB));
+  END LOOP;
+END;
 /
+COMMIT;
 ```
 
 <a id="queries"></a>
 
 ## 7. IBG_POC로 카탈로그 마운트와 파일 조회
 
-DB서버 VM `db-26-2`에서 `ORCLPDB2`의 `IBG_POC`로 직접 로그인한다. 5단계에서 기록한 `PARQUET_URI`를 준비한다.
+SQL*Plus에서 `ORCLPDB2` 서비스로 직접 접속한다. 아래 작업은 모두 이 세션에서 진행한다. DB 비밀번호는 SQL*Plus가 물을 때 입력한다.
 
-### 7-1. Credential 생성과 카탈로그 마운트
-
-DB서버 VM에 `python-oracledb`를 오프라인 설치한다. Python 예제는 패스워드를 숨겨 입력받아 PL/SQL 바인드로 전달한다. `NATIVE_POLARIS_SERVICE_CRED`는 토큰 엔드포인트에, `NATIVE_MINIO_CRED`는 MinIO의 SigV4 읽기에 사용한다. [생성 코드와 PL/SQL](#code-credentials)
-
-```bash
-python3 -m venv ~/.venvs/iceberg-oracle
-source ~/.venvs/iceberg-oracle/bin/activate
-python -m pip install --no-index --find-links=/srv/offline/wheels oracledb
-python3 scripts/credentials.py
-sqlplus -L "IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com" @sql/02-mount.sql
+```sql
+CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
+SHOW USER
+SHOW CON_NAME
 ```
 
-SQL*Plus가 `IBG_POC` 패스워드를 묻는다. 마운트 이름은 `MINIO_NATIVE_ONPREM`, REST 엔드포인트는 `https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog`다. 결과에 `NATIVE_POC ACCESS_TEST`가 있어야 한다. 기존 마운트나 Credential 이름이 있으면 그 설정이 이 실습을 가리키는지 먼저 확인한다. [마운트 SQL](#code-02-mount) · [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
+### 7-1. 자격 증명과 카탈로그 마운트
+
+먼저 기존 설정을 조회한다. 검증 VM에서 두 Credential이 활성화되어 있고 `MINIO_NATIVE_ONPREM` 마운트가 활성 상태면 [현재 스냅샷 조회](#snapshot)로 진행한다.
+
+```sql
+SELECT credential_name, enabled FROM user_credentials
+WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
+SELECT catalog_name, is_enabled FROM user_mounted_catalogs
+WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+```
+
+신규 구성에서는 `SQL>`에서 다음 두 파일을 실행한다. 첫 파일은 Polaris OAuth secret, MinIO 읽기 access key ID, secret key 순서로 숨겨 입력받는다. 이 SQL*Plus 예제는 앞의 설치 스크립트에서 설정한 형식의 키를 사용한다. 비밀값은 파일에 적지 않는다. 두 번째 파일은 해당 자격 증명을 마운트에 연결한다. 결과에 `NATIVE_POC / ACCESS_TEST`가 나오면 완료다. [SQL*Plus ACCEPT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqpug/ACCEPT.html) · [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
+
+```sql
+@sql/credentials.sql
+@sql/02-mount.sql
+```
 
 <a id="src-sql"></a>
 
 <a id="code-credentials"></a>
 
-#### OAuth와 MinIO 자격 증명을 바인드로 생성 · `scripts/credentials.py`
+#### Polaris OAuth와 MinIO S3 Credential 등록 · `sql/credentials.sql`
 
-```python
-"""Run as the lab schema in its PDB; credentials are passed to PL/SQL as binds."""
-import getpass
-import oracledb
+```sql
+-- ORCLPDB2의 IBG_POC 전용. 신규 구성에서 @sql/credentials.sql로 실행한다.
+SET ECHO OFF
+SET VERIFY OFF
+SET HISTORY OFF
+SET DEFINE ON
+SPOOL OFF
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
+ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
+ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
 
-with oracledb.connect(user="IBG_POC", password=getpass.getpass("IBG_POC password: "), dsn="127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com") as db:
-    with db.cursor() as c:
-        c.execute("select sys_context('USERENV','SESSION_USER'),sys_context('USERENV','CON_NAME') from dual")
-        if c.fetchone() != ("IBG_POC", "ORCLPDB2"):
-            raise RuntimeError("Unexpected schema or PDB")
-        c.execute("select credential_name from user_credentials")
-        existing = {r[0] for r in c}
-        if "NATIVE_POLARIS_SERVICE_CRED" not in existing:
-            c.execute("""begin dbms_share.create_bearer_token_credential(
-              credential_name=>'NATIVE_POLARIS_SERVICE_CRED',token_endpoint=>'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
-              client_id=>'root',client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
-              token_refresh_rate=>59,grant_type=>'client_credentials'); end;""",
-              secret=getpass.getpass("Polaris OAuth secret: "))
-        if "NATIVE_MINIO_CRED" not in existing:
-            c.execute("""begin dbms_cloud.create_credential(credential_name=>'NATIVE_MINIO_CRED',
-              username=>:access_id,password=>:secret); end;""", access_id=getpass.getpass("MinIO read access key ID: "),
-              secret=getpass.getpass("MinIO read secret key: "))
-        c.execute("select credential_name,enabled from user_credentials where credential_name in ('NATIVE_POLARIS_SERVICE_CRED','NATIVE_MINIO_CRED')")
-        print(c.fetchall())
+DECLARE
+  n NUMBER;
+BEGIN
+  IF SYS_CONTEXT('USERENV','SESSION_USER') <> 'IBG_POC'
+     OR SYS_CONTEXT('USERENV','CON_NAME') <> 'ORCLPDB2'
+     OR SYS_CONTEXT('USERENV','PROXY_USER') IS NOT NULL THEN
+    RAISE_APPLICATION_ERROR(-20003,'Connect directly as IBG_POC in ORCLPDB2');
+  END IF;
+  -- 카탈로그 인증에는 Polaris의 OAuth 클라이언트를 등록한다.
+  SELECT COUNT(*) INTO n FROM user_credentials WHERE credential_name = 'NATIVE_POLARIS_SERVICE_CRED';
+  IF n = 0 THEN
+    DBMS_SHARE.CREATE_BEARER_TOKEN_CREDENTIAL(
+      credential_name => 'NATIVE_POLARIS_SERVICE_CRED',
+      token_endpoint  => 'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
+      client_id       => 'root',
+      client_secret   => q'~&polaris_secret~',
+      token_scope     => 'PRINCIPAL_ROLE:ALL',
+      token_refresh_rate => 59,
+      grant_type      => 'client_credentials');
+  END IF;
+  -- 객체 읽기에는 MinIO의 읽기 전용 S3 키를 등록한다.
+  SELECT COUNT(*) INTO n FROM user_credentials WHERE credential_name = 'NATIVE_MINIO_CRED';
+  IF n = 0 THEN
+    DBMS_CLOUD.CREATE_CREDENTIAL(
+      credential_name => 'NATIVE_MINIO_CRED',
+      username        => q'~&minio_id~',
+      password        => q'~&minio_secret~');
+  END IF;
+END;
+/
+UNDEFINE polaris_secret minio_id minio_secret
+CLEAR BUFFER
+SELECT credential_name, enabled FROM user_credentials
+WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
 ```
 
 <a id="code-02-mount"></a>
 
-#### Iceberg REST 카탈로그 마운트 SQL · `sql/02-mount.sql`
+#### Iceberg REST 카탈로그 마운트 · `sql/02-mount.sql`
 
 ```sql
--- ORCLPDB2에 IBG_POC로 직접 접속한다. 마운트가 이미 있으면 기존 설정을 사용한다.
-whenever sqlerror exit sql.sqlcode
-set verify off
-declare
-  n number;
-begin
-  if sys_context('USERENV','SESSION_USER') <> 'IBG_POC' or sys_context('USERENV','PROXY_USER') is not null
-     or sys_context('USERENV','CON_NAME') <> 'ORCLPDB2' then
-    raise_application_error(-20003,'Connect directly as IBG_POC');
-  end if;
-  select count(*) into n from user_mounted_catalogs where catalog_name='MINIO_NATIVE_ONPREM';
-  if n=0 then
-    -- catalog_credential은 Polaris OAuth 토큰용이고 data_storage_credential은 MinIO S3 서명용이다.
-    dbms_catalog.mount_iceberg(catalog_name=>'MINIO_NATIVE_ONPREM',
-      endpoint=>'https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog',
-      catalog_credential=>'NATIVE_POLARIS_SERVICE_CRED',data_storage_credential=>'NATIVE_MINIO_CRED',
-      configuration=>sys.json_object_t('{"bucketRegion":"us-east-1","namespaceSeparator":"%1F"}'),
-      enabled=>true,catalog_type=>'ICEBERG_POLARIS');
-  end if;
-end;
+-- ORCLPDB2에 직접 로그인한 IBG_POC에서 실행한다.
+SHOW USER
+SHOW CON_NAME
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+DECLARE
+  n NUMBER;
+BEGIN
+  IF SYS_CONTEXT('USERENV','SESSION_USER') <> 'IBG_POC'
+     OR SYS_CONTEXT('USERENV','CON_NAME') <> 'ORCLPDB2'
+     OR SYS_CONTEXT('USERENV','PROXY_USER') IS NOT NULL THEN
+    RAISE_APPLICATION_ERROR(-20003,'Connect directly as IBG_POC in ORCLPDB2');
+  END IF;
+  SELECT COUNT(*) INTO n FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+  IF n = 0 THEN
+    -- Polaris에는 Bearer 토큰을, MinIO에는 S3 서명 키를 사용한다.
+    DBMS_CATALOG.MOUNT_ICEBERG(
+      catalog_name            => 'MINIO_NATIVE_ONPREM',
+      endpoint                => 'https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog',
+      catalog_credential      => 'NATIVE_POLARIS_SERVICE_CRED',
+      data_storage_credential => 'NATIVE_MINIO_CRED',
+      configuration           => SYS.JSON_OBJECT_T('{"bucketRegion":"us-east-1","namespaceSeparator":"%1F"}'),
+      enabled                 => TRUE,
+      catalog_type            => 'ICEBERG_POLARIS');
+  END IF;
+END;
 /
-select catalog_name, catalog_type, is_enabled from user_mounted_catalogs where catalog_name='MINIO_NATIVE_ONPREM';
-select owner, table_name from table(dbms_catalog.get_tables('MINIO_NATIVE_ONPREM'));
-exit success
+SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+SELECT owner, table_name FROM TABLE(DBMS_CATALOG.GET_TABLES('MINIO_NATIVE_ONPREM'));
 ```
 
 <a id="snapshot"></a>
 
-### 7-2. Iceberg의 현재 스냅샷을 SQL로 조회
+### 7-2. 현재 Iceberg 스냅샷 조회
 
-PDB에서 `IBG_POC`로 다음 SQL을 실행하면 Polaris가 가리키는 현재 스냅샷과 Oracle이 사용할 메타데이터 URL을 함께 볼 수 있다. URL의 호스트가 1단계에서 확인한 리전 버킷 이름인지 대조한다.
+`@sql/03-read-iceberg.sql`을 실행한다. 첫 `SELECT`는 Polaris의 스냅샷 ID와 메타데이터 주소를, 다음 `SELECT … FROM EXTERNAL`은 조회 시점의 실제 행을 반환한다. 외부 테이블이나 뷰를 미리 만들 필요가 없다.
 
 ```sql
-SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri,
-       JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id
-FROM TABLE(DBMS_CATALOG.GET_TABLES(
-  catalog_name => 'MINIO_NATIVE_ONPREM', schema_name => 'NATIVE_POC',
-  table_name => 'ACCESS_TEST', column_flags => 8));
+@sql/03-read-iceberg.sql
 ```
-
-DB서버 VM의 저장소 루트에서 아래 스크립트를 실행하면 생성한 SELECT로 실제 행과 집계까지 읽는다.
-
-```bash
-sqlplus -L "IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com" @sql/03-read-iceberg.sql
-```
-
-`GET_TABLES`에서 메타데이터 HTTPS URI와 스냅샷 ID를 읽고, `GENERATE_TABLE_SELECT`가 반환한 SQL을 열어 행과 집계를 출력한다. 이 SQL은 실제 파일을 읽는다. 테이블 목록이나 생성된 SQL 텍스트만 조회한 상태와 구분해 판정한다. 직접 비밀번호 로그인에서 `SESSION_USER=IBG_POC`, `PROXY_USER IS NULL`을 확인한다. [실행 SQL](#code-03-read-iceberg)
 
 <a id="code-03-read-iceberg"></a>
 
-#### 스냅샷과 생성 SQL로 행·집계 조회 · `sql/03-read-iceberg.sql`
+#### 현재 스냅샷과 실제 행 조회 · `sql/03-read-iceberg.sql`
 
 ```sql
-whenever sqlerror exit sql.sqlcode
-set lines 220 pages 80 long 20000
-select sys_context('USERENV','SESSION_USER') login_user, sys_context('USERENV','PROXY_USER') proxy_user,
-       sys_context('USERENV','CON_NAME') pdb from dual;
--- Polaris에서 현재 스냅샷 ID와 메타데이터 URL을 얻는다.
-select json_value(metadata,'$.tableDetails.metadataLocationURL') metadata_uri,
-       json_value(metadata,'$.tableDetails.metadataDetails.metadata."current-snapshot-id"') snapshot_id
-from table(dbms_catalog.get_tables(catalog_name=>'MINIO_NATIVE_ONPREM',schema_name=>'NATIVE_POC',
-                                   table_name=>'ACCESS_TEST',column_flags=>8));
-select dbms_catalog.generate_table_select('MINIO_NATIVE_ONPREM','NATIVE_POC','ACCESS_TEST') generated_sql from dual;
+-- IBG_POC / ORCLPDB2. 먼저 Polaris가 가리키는 현재 스냅샷을 확인한다.
+SHOW CON_NAME
+SET LINESIZE 200 PAGESIZE 100
+COLUMN item_name FORMAT A20
+COLUMN status FORMAT A8
+COLUMN snapshot_id FORMAT A22
+COLUMN metadata_uri FORMAT A155
+SELECT JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id,
+       JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri
+FROM TABLE(DBMS_CATALOG.GET_TABLES(catalog_name => 'MINIO_NATIVE_ONPREM',
+           schema_name => 'NATIVE_POC', table_name => 'ACCESS_TEST', column_flags => 8));
 
-variable rows_out refcursor
-variable totals refcursor
-declare
-  stmt clob;
-begin
-  -- 생성된 SELECT의 끝 세미콜론을 제거해 하위 쿼리로 실행한다. 행 조회와 집계 모두 실제 객체를 읽는다.
-  stmt:=regexp_replace(dbms_catalog.generate_table_select('MINIO_NATIVE_ONPREM','NATIVE_POC','ACCESS_TEST'),
-                       ';[[:space:]]*$', '');
-  open :rows_out for 'select id,item_name,quantity,status from ('||stmt||') order by id';
-  open :totals for
-    'select count(*) rows_read, sum(quantity) quantity, count(case when status=''PASS'' then 1 end) passed,
-     count(case when status=''FAIL'' then 1 end) failed from ('||stmt||')';
-end;
-/
-print rows_out
-print totals
-exit success
+-- 이 실습 테이블에서 GENERATE_TABLE_SELECT가 반환한 외부 테이블 정의로 실제 행을 읽는다.
+-- LOCATION ('iceberg:')는 조회 시점의 Polaris 테이블을 사용한다.
+SELECT t.id, t.item_name, t.quantity, t.status
+FROM EXTERNAL (
+("ID" NUMBER(20),"ITEM_NAME" VARCHAR2(4000 BYTE),"QUANTITY" NUMBER(20),"STATUS" VARCHAR2(4000 BYTE))
+  TYPE ORACLE_BIGDATA
+  ACCESS PARAMETERS
+  (
+com.oracle.bigdata.credential.schema="IBG_POC"
+com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
+com.oracle.bigdata.access_protocol=iceberg
+com.oracle.bigdata.access_protocol.config='{"iceberg_catalog_type":"polaris","rest_catalog_endpoint":"https://polaris-443.native-iceberg.test/api/catalog","rest_catalog_prefix":"native_catalog","table_path":["NATIVE_POC","ACCESS_TEST"],"rest_authentication":{"rest_auth_cred":"NATIVE_POLARIS_SERVICE_CRED"}}'
+com.oracle.bigdata.fileformat=parquet
+  )
+  LOCATION ('iceberg:')
+  REJECT LIMIT UNLIMITED) t
+ORDER BY t.id;
+```
+
+다른 테이블에 맞는 `FROM EXTERNAL` 구문이 필요할 때는 아래처럼 Oracle이 생성한 SQL을 출력한다. 테이블명과 스키마가 달라지면 이 결과를 사용한다.
+
+```sql
+SET LONG 100000 LONGCHUNKSIZE 100000 LINESIZE 32767
+SELECT DBMS_CATALOG.GENERATE_TABLE_SELECT('MINIO_NATIVE_ONPREM', 'NATIVE_POC', 'ACCESS_TEST')
+       AS generated_sql FROM dual;
 ```
 
 <a id="views"></a>
 
-### 7-3. 객체 파일 연결과 Oracle 뷰
+### 7-3. 객체 파일을 연결하고 뷰 만들기
 
-스크립트에는 현재 `XT_ACCESS_FILE`의 Parquet URI가 들어 있다. 새 데이터를 생성하면 `seed.py`가 출력한 `PARQUET_URI`로 해당 한 줄을 바꾼다. 이미 구성된 VM에서는 아래 SELECT로 바로 조회한다.
-
-```bash
-sqlplus -L "IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com" @sql/04-objects-and-views.sql
-```
-
-| 접근 방법 | 스크립트가 실행하는 작업 | 읽는 범위 |
-| --- | --- | --- |
-| 객체 내용 | `DBMS_CLOUD.GET_OBJECT`로 metadata JSON을 BLOB으로 읽고 크기·스냅샷 ID를 조회 | URI가 지정한 객체 하나 |
-| Iceberg 뷰 `V_ACCESS_TEST` | `GET_TABLES`의 현재 metadata URI로 `XT_ACCESS_ICEBERG`를 생성하고 그 위에 Oracle 뷰를 생성 | 그 메타데이터 버전이 참조하는 Iceberg 테이블 |
-| 파일 뷰 `V_ACCESS_FILE` | Parquet 한 개를 `XT_ACCESS_FILE`에 연결하고 뷰를 생성 | 지정한 파일 한 개 |
+`IBG_POC`의 `SQL>`에서 객체가 있는지 확인한다. 검증 VM에는 네 객체가 이미 있으므로 [뷰 조회](#result)로 바로 진행한다.
 
 ```sql
-SELECT id, item_name, quantity, status FROM V_ACCESS_TEST ORDER BY id;
-SELECT status, COUNT(*) AS rows_read, SUM(quantity) AS quantity
-FROM V_ACCESS_TEST GROUP BY status ORDER BY status;
-SELECT COUNT(*) AS file_rows FROM V_ACCESS_FILE;
+SELECT object_name, object_type, status FROM user_objects
+WHERE object_name IN ('XT_ACCESS_ICEBERG', 'XT_ACCESS_FILE', 'V_ACCESS_TEST', 'V_ACCESS_FILE')
+ORDER BY object_name;
 ```
 
-첫 번째 뷰의 기대값은 5행, 두 번째 쿼리는 `FAIL 2 / 800`, `PASS 3 / 700`이다. 파일 뷰는 지정한 파일에 있는 행만 반환한다. **새 Iceberg 커밋을 조회할 때는 7-2단계에서 SQL을 다시 생성한다.** 7-3단계의 Iceberg 외부 테이블은 생성 당시 metadata URI에 고정된다. 다른 버전을 게시하려면 새 이름으로 외부 테이블을 만들고 검증 후 뷰 대상을 바꾼다. 7-3단계는 새 이름에 한 번 실행하는 DDL이다. 일부 객체가 이미 있으면 `USER_OBJECTS`, `USER_EXTERNAL_TABLES`에서 확인하고 미완료 구문부터 진행한다. [객체·외부 테이블·뷰 SQL](#code-04-objects-and-views) · [Oracle Iceberg 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-apache-iceberg.html) · [Oracle Parquet 외부 테이블](https://docs.oracle.com/en/database/oracle/oracle-database/26/lkhse/Query-Files-with-External-Tables.html)
+새로 구축할 때는 아래 파일을 한 번 실행한다. 일부 객체만 존재하면 먼저 04 스크립트 상단의 메타데이터 조회까지 실행한 뒤, 누락된 객체의 DDL만 실행한다. `COLUMN … NEW_VALUE`가 현재 메타데이터 주소를 다음 SQL에 전달한다. 먼저 파일 읽기에 성공해야 테이블을 생성한다. `XT_ACCESS_FILE`의 Parquet URI는 이 실습의 실제 값이다. 새 데이터셋이면 `seed.py`가 출력한 `PARQUET_URI`를 사용한다.
+
+```sql
+@sql/04-objects-and-views.sql
+```
 
 <a id="code-04-objects-and-views"></a>
 
-#### 객체 읽기·외부 테이블·Oracle 뷰 생성 SQL · `sql/04-objects-and-views.sql`
+#### 메타데이터 읽기와 외부 테이블·뷰 DDL · `sql/04-objects-and-views.sql`
 
 ```sql
--- IBG_POC에서 최초 한 번 실행한다. 새로 생성한 데이터는 아래 Parquet 주소에 seed.py가 출력한 PARQUET_URI를 넣는다.
-whenever sqlerror exit sql.sqlcode
-set verify off lines 200
-variable meta_uri varchar2(4000)
-variable parquet_uri varchar2(4000)
-begin
-  if sys_context('USERENV','CON_NAME') <> 'ORCLPDB2' or sys_context('USERENV','SESSION_USER') <> 'IBG_POC' then
-    raise_application_error(-20003,'Connect as IBG_POC in ORCLPDB2');
-  end if;
-  select json_value(metadata,'$.tableDetails.metadataLocationURL') into :meta_uri
-  from table(dbms_catalog.get_tables(catalog_name=>'MINIO_NATIVE_ONPREM',schema_name=>'NATIVE_POC',
-                                     table_name=>'ACCESS_TEST',column_flags=>8));
-  :parquet_uri := 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet';
-  if :meta_uri is null or instr(:meta_uri,'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/')<>1
-     or instr(:parquet_uri,'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/')<>1 or not regexp_like(:parquet_uri,'[.]parquet$') then
-    raise_application_error(-20004,'Check the regional bucket host and PARQUET_URI');
-  end if;
-end;
-/
--- MinIO 읽기 자격 증명으로 메타데이터 객체를 받아 바이트 수와 스냅샷 ID를 확인한다.
-select dbms_lob.getlength(b) bytes, json_value(b,'$."current-snapshot-id"') snapshot_id
-from (select dbms_cloud.get_object(credential_name=>'NATIVE_MINIO_CRED',object_uri=>:meta_uri) b from dual);
+-- IBG_POC / ORCLPDB2. 외부 테이블과 뷰를 처음 만들 때 한 번 실행한다.
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+SET DEFINE ON
+SET VERIFY OFF
+SHOW CON_NAME
+-- 이번 스냅샷의 실제 메타데이터 주소를 받아 다음 SELECT와 CREATE TABLE에 사용한다.
+DEFINE metadata_uri = MISSING_METADATA
+COLUMN metadata_uri NEW_VALUE metadata_uri
+SELECT metadata_uri
+FROM (
+  SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri
+  FROM TABLE(DBMS_CATALOG.GET_TABLES(catalog_name => 'MINIO_NATIVE_ONPREM',
+           schema_name => 'NATIVE_POC', table_name => 'ACCESS_TEST', column_flags => 8))
+)
+WHERE REGEXP_LIKE(metadata_uri,
+  '^https://iceberg-native-poc[.]s3[.]us-east-1[.]amazonaws[.]com/iceberg/NATIVE_POC/ACCESS_TEST/metadata/[[:alnum:]_.-]+[.]metadata[.]json$', 'c');
 
--- 이 메타데이터 파일이 가리키는 Iceberg 스냅샷 전체를 외부 테이블로 연결한다.
-begin
-  execute immediate q'~create table XT_ACCESS_ICEBERG
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
+SELECT LENGTH(metadata_blob) AS metadata_bytes,
+       JSON_VALUE(metadata_blob, '$."current-snapshot-id"') AS snapshot_id
+FROM (SELECT DBMS_CLOUD.GET_OBJECT(
+        credential_name => 'NATIVE_MINIO_CRED', object_uri => '&metadata_uri') AS metadata_blob FROM dual);
+
+-- 이 테이블은 위 메타데이터가 가리킨 스냅샷에 고정된다.
+CREATE TABLE XT_ACCESS_ICEBERG (
+  id NUMBER(20), item_name VARCHAR2(4000 BYTE), quantity NUMBER(20), status VARCHAR2(4000 BYTE)
+) ORGANIZATION EXTERNAL (
+  TYPE ORACLE_BIGDATA DEFAULT DIRECTORY ICEBERG_LAB_LOG
+  ACCESS PARAMETERS (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
 com.oracle.bigdata.access_protocol=iceberg
-    ) location (~' || dbms_assert.enquote_literal('iceberg:'||:meta_uri) || '))';
-end;
-/
-create view V_ACCESS_TEST as
-select id,item_name,quantity,status from XT_ACCESS_ICEBERG;
+  )
+  LOCATION ('iceberg:&metadata_uri')
+);
+CREATE VIEW V_ACCESS_TEST AS SELECT id, item_name, quantity, status FROM XT_ACCESS_ICEBERG;
+UNDEFINE metadata_uri
+COLUMN metadata_uri CLEAR
 
--- 이 외부 테이블과 뷰는 지정한 Parquet 객체 한 개를 읽는다.
-begin
-  execute immediate q'~create table XT_ACCESS_FILE
-    (ID number(20), ITEM_NAME varchar2(4000 byte), QUANTITY number(20), STATUS varchar2(4000 byte))
-    organization external (type oracle_bigdata default directory ICEBERG_LAB_LOG
-    access parameters (
+-- 이 테이블은 검증 VM의 Parquet 파일 하나를 읽는다. 새 데이터셋에서는 seed.py가 출력한 URI를 쓴다.
+CREATE TABLE XT_ACCESS_FILE (
+  id NUMBER(20), item_name VARCHAR2(4000 BYTE), quantity NUMBER(20), status VARCHAR2(4000 BYTE)
+) ORGANIZATION EXTERNAL (
+  TYPE ORACLE_BIGDATA DEFAULT DIRECTORY ICEBERG_LAB_LOG
+  ACCESS PARAMETERS (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
-    ) location (~' || dbms_assert.enquote_literal(:parquet_uri) || '))';
-end;
-/
-create view V_ACCESS_FILE as
-select id,item_name,quantity,status from XT_ACCESS_FILE;
-
-select * from V_ACCESS_TEST order by id;
-select status,count(*) rows_read,sum(quantity) quantity from V_ACCESS_TEST group by status order by status;
-select count(*) file_rows,sum(quantity) file_quantity from V_ACCESS_FILE;
-exit success
+  )
+  LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet')
+);
+CREATE VIEW V_ACCESS_FILE AS SELECT id, item_name, quantity, status FROM XT_ACCESS_FILE;
 ```
+
+`V_ACCESS_TEST`는 생성 때 지정한 메타데이터 스냅샷, `V_ACCESS_FILE`은 지정한 Parquet 파일 한 개를 읽는다. 새 Iceberg 커밋을 바로 확인하려면 7-2의 SELECT를 실행한다. [Oracle Iceberg 외부 테이블](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-apache-iceberg.html)
 
 <a id="result"></a>
 
-## 8. 조회 결과와 장애 진단
+## 8. 뷰 조회 결과와 장애 진단
 
-DB서버 VM에서 `IBG_POC`로 아래 SQL을 실행한다. 두 행의 `ROW_COUNT`가 모두 5이고 `TOTAL_QUANTITY`가 모두 1500이면 두 뷰가 예제 데이터를 읽은 것이다.
+`ORCLPDB2`의 `IBG_POC`에서 다음 스크립트 하나로 상세 행, 상태별 수량, 두 뷰의 합계를 조회한다. `@` 명령 또는 아래 원문의 일반 `SELECT`를 사용한다.
 
 ```sql
-SELECT 'V_ACCESS_TEST' AS source_name, COUNT(*) AS row_count, SUM(quantity) AS total_quantity
-FROM v_access_test
+@sql/06-query-views.sql
+```
+
+<a id="code-06-query-views"></a>
+
+#### 상세 행과 상태별·뷰별 집계 · `sql/06-query-views.sql`
+
+```sql
+-- DB서버에서 ORCLPDB2의 IBG_POC로 접속한 뒤 실행한다.
+SHOW USER
+SHOW CON_NAME
+SET LINESIZE 160 PAGESIZE 100
+COLUMN item_name FORMAT A20
+COLUMN status FORMAT A8
+-- Iceberg 스냅샷 뷰의 상세 행과 상태별 수량을 조회한다.
+SELECT id, item_name, quantity, status FROM v_access_test ORDER BY id;
+SELECT status, COUNT(*) AS row_count, SUM(quantity) AS total_quantity
+FROM v_access_test GROUP BY status ORDER BY status;
+-- 스냅샷 전체와 개별 Parquet 파일을 각각 읽어 건수와 수량을 확인한다.
+SELECT 'V_ACCESS_TEST' AS view_name, COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_test
 UNION ALL
 SELECT 'V_ACCESS_FILE', COUNT(*), SUM(quantity) FROM v_access_file;
 ```
 
-7-2단계의 생성 SQL에서 기대하는 상세 행은 다음과 같다.
+`V_ACCESS_TEST`와 `V_ACCESS_FILE` 모두 5행·수량 1,500이다. 상태별 집계는 `PASS 3행 / 700`, `FAIL 2행 / 800`이다.
 
 | ID | ITEM_NAME | QUANTITY | STATUS |
 | ---: | --- | ---: | --- |
@@ -1341,46 +1409,63 @@ sudo tcpdump -n -i any "host 10.0.19.2 and tcp port 53"
 
 <a id="datapump"></a>
 
-## 선택 구성 · DATA_PUMP_DIR을 사용하는 DBMS_CLOUD 경로
+## 선택 구성 · DATA_PUMP_DIR
 
-현재 PoC PDB에서는 `DATA_PUMP_DIR` 객체가 이미 존재한다. 실습의 두 뷰는 `ICEBERG_LAB_LOG`를 사용한다. 기본 디렉터리를 참조하는 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`도 사용할 때는 DBA가 다음 순서로 적용한다. 이 권한의 범위는 해당 디렉터리의 파일 전체이므로 기존 덤프·로그의 용도를 먼저 확인한다. [Oracle의 DBMS_CLOUD 사용자 권한 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/grant-minimal-privileges-user-role-use-dbms_cloud.html)
-
-**1. 대상 PDB에서 경로와 현재 직접 권한을 조회한다.** 출력에 나온 물리 경로가 DB서버 VM에 있는지, Oracle OS 계정이 읽고 쓸 수 있는지도 확인한다.
+앞에서 만든 두 외부 테이블은 `ICEBERG_LAB_LOG`를 쓴다. `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`의 기본 디렉터리를 사용하는 경우에만 이 절을 진행한다. 새 OS 셸에서 `oracle`로 SQL*Plus를 연다.
 
 ```bash
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "ORCLPDB2" CHECK -
-test -d /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051 && test -r /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051 && test -w /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051 && test -x /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051 && echo 'OS access OK'
+sqlplus / as sysdba
 ```
 
-**2. 객체가 있으면 기존 경로에 권한을 부여한다.** `GRANT_EXISTING`은 대상 PDB에서 아래 DDL을 실행한다. 마지막 조회에 `IBG_POC READ`, `IBG_POC WRITE`가 나오면 완료다.
-
-```bash
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "ORCLPDB2" GRANT_EXISTING -
-```
+`SQL>`에서 다음을 실행한다. 스크립트는 `ORCLPDB2`로 이동해 경로와 권한만 조회한다.
 
 ```sql
-GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+@sql/05-data-pump-dir.sql
 ```
 
-**3. 객체가 실제로 누락된 신규 실습 PDB에서만 생성한다.** Oracle은 일반적으로 PDB별 기본 Data Pump 경로를 제공한다. DBA가 누락 사유를 확인하고 신규 경로를 지정한 경우에 다음을 실행한다. OS 디렉터리를 먼저 만들고, 그 다음 Oracle 디렉터리 객체를 생성한다. 기존 객체가 발견되면 이 모드는 중단한다. [Oracle CREATE DIRECTORY](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/CREATE-DIRECTORY.html) · [Oracle Data Pump의 파일 위치](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle-data-pump-overview.html)
+<a id="code-05-data-pump-dir"></a>
 
-```bash
-sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051
-sqlplus -L '/ as sysdba' @sql/05-data-pump-dir.sql "ORCLPDB2" CREATE_AND_GRANT /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051
-```
-
-예시 PDB 이름을 `ORCLPDB2`로 두면 실행되는 DDL은 다음과 같다.
+#### PDB의 기본 디렉터리와 권한 확인 · `sql/05-data-pump-dir.sql`
 
 ```sql
+-- SYSDBA 세션에서 ORCLPDB2의 기존 디렉터리와 권한을 확인한다.
+SET LINESIZE 160 PAGESIZE 100
+COLUMN directory_name FORMAT A18
+COLUMN directory_path FORMAT A85
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+SHOW CON_NAME
+SELECT directory_name, directory_path FROM dba_directories WHERE directory_name = 'DATA_PUMP_DIR';
+SELECT grantee, privilege FROM dba_tab_privs
+WHERE type = 'DIRECTORY' AND table_name = 'DATA_PUMP_DIR' AND grantee = 'IBG_POC'
+ORDER BY privilege;
+
+-- 신규 PDB에 객체가 없으면 OS 디렉터리를 준비하고 다음 CREATE 문을 실행한다. 아래 경로는 검증 PDB의 값이다.
+-- CREATE DIRECTORY DATA_PUMP_DIR AS '/home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051';
+-- 기존 경로의 사용 목적을 확인한 뒤 이 권한이 필요한 경우에만 실행한다.
+-- GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+```
+
+검증 PDB에는 `DATA_PUMP_DIR`이 이미 있다. 새 PDB에서 조회 결과가 0행일 때는 먼저 OS 디렉터리를 준비한다. 아래 DDL의 경로는 검증용 `ORCLPDB2`의 실제 경로이며 새 PDB에서는 그 PDB에 준비한 경로를 쓴다. [Oracle CREATE DIRECTORY](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/CREATE-DIRECTORY.html)
+
+```sql
+-- 디렉터리 객체가 없는 경우에만 실행
 CREATE DIRECTORY DATA_PUMP_DIR AS '/home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051';
-GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
 ```
 
-[DATA_PUMP_DIR 확인·생성·권한 부여 스크립트](#code-05-data-pump-dir)
-
-기본 디렉터리 사용 권한을 부여한 환경에서는 `IBG_POC`로 다시 로그인해 다음 패키지 방식도 시험할 수 있다. 아래 URI는 이 PDB에서 조회한 Parquet 파일이다. `XT_CLOUD_FILE`은 이 예제 전용 신규 이름이다. 실제 PoC에서 상시 설치한 두 뷰는 7-3단계에서 지정한 전용 디렉터리를 사용한다. [Oracle의 Parquet 외부 테이블 예제](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/oracle_bigdata-accessing-files.html)
+기본 디렉터리의 기존 파일 용도를 확인하고, `IBG_POC`에 읽기·쓰기를 허용할 때 실행한다.
 
 ```sql
+GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+@sql/05-data-pump-dir.sql
+```
+
+이제 `SQL>`에서 다시 `IBG_POC`로 접속한다. `XT_CLOUD_FILE`은 이 선택 예제에서 한 번 생성하는 테이블이다.
+
+```sql
+CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
+SHOW USER
+SHOW CON_NAME
+
 BEGIN
   DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
     table_name      => 'XT_CLOUD_FILE',
@@ -1389,75 +1474,7 @@ BEGIN
     format          => '{"type":"parquet"}');
 END;
 /
-SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM XT_CLOUD_FILE;
-```
-
-<a id="code-05-data-pump-dir"></a>
-
-### DATA_PUMP_DIR 확인·생성·권한 부여 SQL · `sql/05-data-pump-dir.sql`
-
-```sql
--- SYSDBA로 실행한다. 인수는 대상 PDB, 작업 모드, OS 절대 경로 순이다. 경로를 쓰지 않는 모드는 -를 전달한다.
-whenever oserror exit failure
-whenever sqlerror exit sql.sqlcode rollback
-set verify off
-set linesize 220
-set pagesize 60
-column directory_name format a20
-column directory_path format a110
-column grantee format a24
-define target_pdb=&1
-define operation=&2
-define dp_path=&3
-begin
-  if upper('&&target_pdb') <> 'ORCLPDB2' then raise_application_error(-20010,'Expected ORCLPDB2'); end if;
-end;
-/
-alter session set container=ORCLPDB2;
-set serveroutput on
-select sys_context('USERENV','CON_NAME') as current_pdb from dual;
-declare
-  operation varchar2(32) := upper('&&operation');
-  requested_path varchar2(4000) := '&&dp_path';
-  current_path varchar2(4000);
-  user_count number;
-begin
-  if sys_context('USERENV','CON_NAME') in ('CDB$ROOT','PDB$SEED')
-     or sys_context('USERENV','CON_NAME') <> 'ORCLPDB2' then
-    raise_application_error(-20010,'Use the target application PDB');
-  end if;
-  if operation not in ('CHECK','GRANT_EXISTING','CREATE_AND_GRANT') then
-    raise_application_error(-20011,'Use CHECK, GRANT_EXISTING or CREATE_AND_GRANT');
-  end if;
-  select max(directory_path) into current_path from dba_directories where directory_name='DATA_PUMP_DIR';
-  dbms_output.put_line('PDB='||sys_context('USERENV','CON_NAME')||
-                       ' DATA_PUMP_DIR='||nvl(current_path,'(missing)'));
-  if operation <> 'CHECK' then
-    select count(*) into user_count from dba_users where username='IBG_POC';
-    if user_count <> 1 then raise_application_error(-20012,'Create the PDB user IBG_POC first'); end if;
-    -- CHECK는 조회만 한다. GRANT_EXISTING은 기존 경로에 권한을 부여하고 CREATE_AND_GRANT는 새 디렉터리 객체를 만든다.
-    if operation='CREATE_AND_GRANT' then
-      if current_path is not null then
-        raise_application_error(-20013,'Directory already exists; review its path with CHECK');
-      end if;
-      if not regexp_like(requested_path,'^/[A-Za-z0-9_./-]+$')
-         or regexp_like(requested_path,'(^|/)[.][.]?(/|$)') or requested_path='/' then
-        raise_application_error(-20014,'Provide the prepared absolute Linux directory path');
-      end if;
-      -- OS 디렉터리를 먼저 준비한다. CREATE DIRECTORY는 해당 경로를 가리키는 DB 객체만 만든다.
-      execute immediate 'create directory DATA_PUMP_DIR as ' || dbms_assert.enquote_literal(requested_path);
-    elsif current_path is null then
-      raise_application_error(-20015,'DATA_PUMP_DIR is missing; review PDB provisioning first');
-    end if;
-    execute immediate 'grant read, write on directory DATA_PUMP_DIR to IBG_POC';
-  end if;
-end;
-/
-select directory_name,directory_path from dba_directories where directory_name='DATA_PUMP_DIR';
-select grantee,privilege,grantable from dba_tab_privs
-where type='DIRECTORY' and table_name='DATA_PUMP_DIR' and grantee='IBG_POC'
-order by privilege;
-exit success
+SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM xt_cloud_file;
 ```
 
 <a id="sources"></a>
@@ -1470,7 +1487,41 @@ exit success
 | 사설 DNS·TLS | [dns.sh](#code-dns) · [resolver.sh](#code-resolver) · [tls-csr.sh](#code-tls-csr) · [check-dns-tls.sh](#code-check-dns-tls) |
 | MinIO·Polaris·예제 데이터 | [services.sh](#code-services) · [storage.sh](#code-storage) · [seed.py](#code-seed) |
 | DBA 설정 | [00-preflight.sql](#code-00-preflight) · [oracle-packages.sh](#code-oracle-packages) · [01-dba.sql](#code-01-dba) · [wallet.sql](#code-wallet) · [https-ace.sql](#code-https-ace) · [05-data-pump-dir.sql](#code-05-data-pump-dir) |
-| 카탈로그·외부 테이블·뷰 | [credentials.py](#code-credentials) · [02-mount.sql](#code-02-mount) · [03-read-iceberg.sql](#code-03-read-iceberg) · [04-objects-and-views.sql](#code-04-objects-and-views) |
+| 카탈로그·외부 테이블·뷰 | [credentials.sql](#code-credentials) · [02-mount.sql](#code-02-mount) · [03-read-iceberg.sql](#code-03-read-iceberg) · [04-objects-and-views.sql](#code-04-objects-and-views) · [06-query-views.sql](#code-06-query-views) |
+
+### 기존 Python 자동화용 자격 증명 예제
+
+앞의 SQL*Plus 실습은 `credentials.sql`로 완료된다. 기존 Python 자동화에서 바인드 변수를 사용하는 경우의 소스도 제공한다.
+
+<a id="code-python-credentials"></a>
+
+#### Python 바인드 입력 예제 · `scripts/credentials.py`
+
+```python
+"""Run as the lab schema in its PDB; credentials are passed to PL/SQL as binds."""
+import getpass
+import oracledb
+
+with oracledb.connect(user="IBG_POC", password=getpass.getpass("IBG_POC password: "), dsn="127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com") as db:
+    with db.cursor() as c:
+        c.execute("select sys_context('USERENV','SESSION_USER'),sys_context('USERENV','CON_NAME') from dual")
+        if c.fetchone() != ("IBG_POC", "ORCLPDB2"):
+            raise RuntimeError("Unexpected schema or PDB")
+        c.execute("select credential_name from user_credentials")
+        existing = {r[0] for r in c}
+        if "NATIVE_POLARIS_SERVICE_CRED" not in existing:
+            c.execute("""begin dbms_share.create_bearer_token_credential(
+              credential_name=>'NATIVE_POLARIS_SERVICE_CRED',token_endpoint=>'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
+              client_id=>'root',client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
+              token_refresh_rate=>59,grant_type=>'client_credentials'); end;""",
+              secret=getpass.getpass("Polaris OAuth secret: "))
+        if "NATIVE_MINIO_CRED" not in existing:
+            c.execute("""begin dbms_cloud.create_credential(credential_name=>'NATIVE_MINIO_CRED',
+              username=>:access_id,password=>:secret); end;""", access_id=getpass.getpass("MinIO read access key ID: "),
+              secret=getpass.getpass("MinIO read secret key: "))
+        c.execute("select credential_name,enabled from user_credentials where credential_name in ('NATIVE_POLARIS_SERVICE_CRED','NATIVE_MINIO_CRED')")
+        print(c.fetchall())
+```
 
 <a id="operations"></a>
 
@@ -1567,62 +1618,53 @@ export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
 export PATH="$ORACLE_HOME/bin:$PATH"
 ```
 
-**시작**할 때는 중지된 리스너·인스턴스만 기동한다. 이 VM에서는 PDB의 OPEN 상태가 저장되어 있어 인스턴스 시작 시 함께 열린다.
+**시작**할 때는 OS 셸에서 리스너를 올리고 SYSDBA로 접속한다.
 
 ```bash
 lsnrctl start LISTENER
-sqlplus / as sysdba <<'SQL'
-WHENEVER SQLERROR EXIT FAILURE
-STARTUP
-SHOW PDBS
-EXIT
-SQL
+sqlplus / as sysdba
 ```
 
-`ORCLPDB2`가 MOUNTED이면 SYSDBA로 `ALTER PLUGGABLE DATABASE ORCLPDB2 OPEN;`을 실행한다. 리스너의 동적 등록을 즉시 요청하려면 `ALTER SYSTEM REGISTER;`를 사용한다.
+`SQL>`에서 중지된 인스턴스를 기동한다. 검증 VM에는 PDB의 열림 상태가 저장되어 있다.
 
-**중지**는 점검 시간에 실행한다. `SHUTDOWN IMMEDIATE`는 이 인스턴스의 모든 PDB와 활성 세션에 영향을 준다.
+```sql
+STARTUP
+SHOW PDBS
+```
 
-```bash
-sqlplus / as sysdba <<'SQL'
-WHENEVER SQLERROR EXIT FAILURE
+`ORCLPDB2`가 `MOUNTED`이면 `ALTER PLUGGABLE DATABASE ORCLPDB2 OPEN;`을 실행한다. 리스너에 서비스를 즉시 등록하려면 `ALTER SYSTEM REGISTER;`를 실행한다.
+
+**중지**할 때는 OS 셸에서 `sqlplus / as sysdba`로 접속한 뒤 다음을 실행한다. `SHUTDOWN IMMEDIATE`는 이 인스턴스의 모든 PDB와 활성 세션에 적용된다.
+
+```sql
 SHUTDOWN IMMEDIATE
 EXIT
-SQL
-# DB가 정상 종료되었는지 확인한 뒤
+```
+
+종료 후 OS 셸에서 리스너를 중지한다.
+
+```bash
 lsnrctl stop LISTENER
 ```
 
-**DB만 재시작**하려면 리스너가 동작하는 상태에서 아래를 실행한다. 리스너만 재시작할 때는 `lsnrctl stop LISTENER`와 `lsnrctl start LISTENER`를 차례로 실행한 뒤 동적 등록을 확인한다.
+**DB만 재시작**할 때는 리스너를 실행 중인 상태로 두고 `sqlplus / as sysdba`의 `SQL>`에서 다음을 실행한다.
 
-```bash
-sqlplus / as sysdba <<'SQL'
-WHENEVER SQLERROR EXIT FAILURE
+```sql
 SHUTDOWN IMMEDIATE
 STARTUP
 ALTER SYSTEM REGISTER;
 SHOW PDBS
-EXIT
-SQL
-lsnrctl services LISTENER
 ```
 
-**최종 확인**은 DB서버 VM에서 실제 PDB 서비스명으로 `IBG_POC`로 직접 로그인해 실행한다. 비밀번호는 SQL*Plus 프롬프트에 입력한다.
+리스너만 재시작하려면 OS 셸에서 `lsnrctl stop LISTENER`, `lsnrctl start LISTENER`, `lsnrctl services LISTENER` 순서로 실행한다.
 
-```bash
-export NLS_LANG=AMERICAN_AMERICA.AL32UTF8
-sqlplus -L 'IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com'
-```
+**최종 확인**은 SQL*Plus에서 `IBG_POC`로 전환해 실행한다.
 
 ```sql
-SELECT SYS_CONTEXT('USERENV','SESSION_USER') AS login_user,
-       SYS_CONTEXT('USERENV','CON_NAME') AS pdb FROM dual;
-SELECT 'V_ACCESS_TEST' AS source_name, COUNT(*) AS row_count, SUM(quantity) AS qty
-FROM v_access_test
-UNION ALL
-SELECT 'V_ACCESS_FILE', COUNT(*), SUM(quantity) FROM v_access_file;
-SELECT status, COUNT(*) AS row_count, SUM(quantity) AS qty
-FROM v_access_test GROUP BY status ORDER BY status;
+CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
+SHOW CON_NAME
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_test;
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file;
 ```
 
-두 뷰의 기대값은 각각 5행·1500이며 상태별 결과는 FAIL 2행·800, PASS 3행·700이다.
+`CON_NAME`은 `ORCLPDB2`이며 두 뷰 모두 5행·수량 1,500이다.

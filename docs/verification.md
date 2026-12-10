@@ -16,7 +16,9 @@ Polaris VM(Oracle Linux 8.10 x86_64)에서 Temurin 21.0.13.1과 Apache Polaris 1
 | 실제 사용자 SQL | ORCLPDB2에서 IBG_POC 비밀번호로 직접 로그인. 생성 SQL 815자. 5행, 수량 합계 1500, PASS 3건, FAIL 2건 |
 | 뷰·파일 | 두 뷰 각각 5행·1500. DBMS_CLOUD 서명 읽기로 metadata JSON 1757, manifest list 1794, manifest 4458, Parquet 1711바이트 |
 
-DB서버 VM에서 실제 `IBG_POC@ORCLPDB2` 로그인으로 현재 `MINIO_NATIVE_ONPREM`의 조회 스크립트를 재실행해 5행·합계 1500·PASS 3·FAIL 2를 확인했다. OAuth Bearer와 S3 SigV4에 쓰인 두 Credential 이름은 [검증 환경의 인증 명세](../README.md#authentication)에 있다.
+SQL*Plus에서 `IBG_POC`로 `ORCLPDB2`에 직접 접속해 `03-read-iceberg.sql`의 일반 `SELECT … FROM EXTERNAL`로 현재 스냅샷의 5행을 읽었다. `04-objects-and-views.sql`의 메타데이터 조회는 1,757바이트와 스냅샷 `6552623031202295028`을 반환했다. 두 외부 테이블의 열·접근 매개변수·위치는 각각 읽기 전용 `FROM EXTERNAL`로도 5행·합계 1,500을 확인했다. `06-query-views.sql`의 두 기존 뷰는 각각 5행·합계 1,500, 상태별 합계는 PASS 3행·700과 FAIL 2행·800이었다. [현재 스냅샷 조회](../README.md#snapshot) · [뷰 조회 SQL](../README.md#code-06-query-views)
+
+`sqlplus / as sysdba`에서는 `00-preflight.sql`과 `05-data-pump-dir.sql`의 조회를 확인했다. 자격 증명과 ACL 설정, 외부 테이블 생성은 신규 설치 절차다. 이번 재검증은 기존 설치의 조회 경로를 대상으로 했다.
 
 이 결과를 재현하는 단계는 [사설 DNS 경로](../README.md#dns), [카탈로그·파일 조회](../README.md#queries), [합격 기준](../README.md#result)에 있다.
 
@@ -161,24 +163,20 @@ done
 
 #### 2. Oracle PDB의 ACL과 Wallet 확인
 
-아래 SQL은 DBA가 **시험 대상 PDB**에서 실행한다. 예시 이름을 실제 값으로 바꾼다.
+DB서버에서 `sqlplus / as sysdba`로 접속하고 `SQL>`에서 다음을 실행한다. 세 호스트에 실제 적용된 권한과 PDB의 Wallet 경로를 함께 확인할 수 있다.
 
 ```sql
-SELECT SYS_CONTEXT('USERENV', 'CON_NAME') AS pdb FROM dual;
-
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+SHOW CON_NAME
 SELECT host, lower_port, upper_port, principal, privilege, grant_type, private_target
 FROM dba_host_aces
-WHERE host IN ('iceberg-lab.s3.amazonaws.com',
-               'iceberg-lab.s3.us-east-1.amazonaws.com',
-               'polaris.lake.test')
+WHERE host IN ('iceberg-native-poc.s3.amazonaws.com',
+               'iceberg-native-poc.s3.us-east-1.amazonaws.com',
+               'polaris-443.native-iceberg.test')
 ORDER BY host, lower_port, principal, privilege;
 
-SELECT property_name, property_value
-FROM database_properties
-WHERE property_name = 'SSL_WALLET';
-
-SELECT wallet_path, principal, privilege
-FROM dba_wallet_aces
+SELECT property_name, property_value FROM database_properties WHERE property_name = 'SSL_WALLET';
+SELECT wallet_path, principal, privilege FROM dba_wallet_aces
 WHERE principal IN ('IBG_POC', 'C##CLOUD$SERVICE');
 ```
 
@@ -188,141 +186,30 @@ Oracle의 S3 호환 엔드포인트 예시에는 `s3://bucket.myprivatesite.com/
 
 루트의 `PRIVATE_TARGET`과 OS의 실제 DNS 목적지는 별도로 확인한다. 이 환경의 루트에서는 `private_target=>TRUE`로 신규 ACE를 추가하면 `ORA-24266`이 발생했다. 기존 루트의 해석 유형을 유지하고 DB의 리졸버를 사설 DNS로 제한해 실제 사설 IP를 검증했다. Oracle ACL의 권한 이름 `HTTP`는 여기서 HTTPS 443 연결에 사용한다. [Oracle ORA-24266](https://docs.oracle.com/en/error-help/db/ora-24266/)
 
-다음은 **DBA의 루트 세션용** 예시다. `:fqdn`에 위 세 FQDN을 한 곳씩 바인딩한다. 기존 권한을 먼저 조회하고, 다음 블록은 시험용 ACE가 없을 때만 실행한다. `:expires_at`에는 같은 시험에서 부여와 회수에 사용할 짧은 만료 시각을 시간대 포함 문자열로 전달한다.
-
-```sql
-SELECT SYS_CONTEXT('USERENV','CON_NAME') AS container_name FROM dual;
-SELECT host, lower_port, upper_port, principal, privilege, end_date
-FROM dba_host_aces
-WHERE host = :fqdn AND principal = 'C##CLOUD$SERVICE';
-
-BEGIN
-  IF SYS_CONTEXT('USERENV','CON_NAME') <> 'CDB$ROOT' THEN
-    RAISE_APPLICATION_ERROR(-20000, 'Run in CDB$ROOT');
-  END IF;
-  DBMS_NETWORK_ACL_ADMIN.APPEND_HOST_ACE(
-    host => :fqdn, lower_port => 443, upper_port => 443,
-    ace => XS$ACE_TYPE(privilege_list => XS$NAME_LIST('http'),
-      principal_name => 'C##CLOUD$SERVICE', principal_type => XS_ACL.PTYPE_DB,
-      end_date => TO_TIMESTAMP_TZ(:expires_at,'YYYY-MM-DD HH24:MI:SS TZH:TZM')));
-  COMMIT;
-END;
-/
-```
-
-DB 시험을 마친 후 같은 루트 세션에서 **이번 시험에서 추가한 ACE에만** 동일한 FQDN·만료 시각으로 회수를 실행한다. 앞의 사전 조회와 비교해 원래 권한으로 복구됐는지 확인한다.
-
-```sql
-BEGIN
-  IF SYS_CONTEXT('USERENV','CON_NAME') <> 'CDB$ROOT' THEN
-    RAISE_APPLICATION_ERROR(-20000, 'Run in CDB$ROOT');
-  END IF;
-  DBMS_NETWORK_ACL_ADMIN.REMOVE_HOST_ACE(
-    host => :fqdn, lower_port => 443, upper_port => 443,
-    ace => XS$ACE_TYPE(privilege_list => XS$NAME_LIST('http'),
-      principal_name => 'C##CLOUD$SERVICE', principal_type => XS_ACL.PTYPE_DB,
-      end_date => TO_TIMESTAMP_TZ(:expires_at,'YYYY-MM-DD HH24:MI:SS TZH:TZM')),
-    remove_empty_acl => TRUE);
-  COMMIT;
-END;
-/
-```
-
-`IBG_POC`에서 직접 호출한 `UTL_HTTP`와 `DBMS_CLOUD` 패키지 소유자의 직접 호출을 같은 고정 HTTPS URI로 비교하면 스키마에 따른 접근 차이를 볼 수 있다. PoC에서는 서비스 소유자용 진단 프로시저를 승인 후 고유 이름으로 생성해 한 번 실행하고 삭제했다. [Oracle DBMS_CLOUD 구성 검증 절차](https://docs.oracle.com/en/database/oracle/oracle-database/26/sutil/verify-configuration-dbms_cloud.html)
+당시 시험에서는 세 호스트에 만료 시각을 지정해 권한을 부여하고 시험 후 회수했다. 현재 구성의 루트 및 PDB 권한과 적용 순서는 [DBA의 SQL*Plus 절차](../README.md#oracle)에 있다.
 
 #### 3. 카탈로그와 메타데이터 확인
 
-기존 Polaris 카탈로그, Iceberg 테이블, 유효한 OAuth Credential 및 MinIO 읽기 Credential을 준비한다. 예시는 신규 마운트를 생성하므로 이미 존재하는 마운트는 조회 단계부터 사용한다.
-
-신규 Credential이 필요하면 마운트할 PDB의 PoC 스키마에서 다음 형식으로 생성한다. 바인드 값은 배포 환경의 비밀 저장소 또는 보안 입력으로 전달한다. `polaris_scope`에는 그 카탈로그를 읽을 수 있는 역할의 scope를 사용한다.
+SQL*Plus에서 `IBG_POC`로 접속해 현재 마운트와 스냅샷을 조회한다. 신규 자격 증명과 마운트가 필요할 때는 [카탈로그 마운트](../README.md#queries)를 따른다.
 
 ```sql
-BEGIN
-  DBMS_SHARE.CREATE_BEARER_TOKEN_CREDENTIAL(
-    credential_name => 'POLARIS_OAUTH_CRED',
-    token_endpoint  => 'https://polaris.lake.test/api/catalog/v1/oauth/tokens',
-    client_id       => :polaris_client_id,
-    client_secret   => :polaris_client_secret,
-    token_scope     => :polaris_scope,
-    grant_type      => 'client_credentials');
-
-  DBMS_CLOUD.CREATE_CREDENTIAL(
-    credential_name => 'MINIO_READ_CRED',
-    username => :minio_access_key,
-    password => :minio_secret_key);
-END;
-/
-```
-
-```sql
-BEGIN
-  DBMS_CATALOG.MOUNT_ICEBERG(
-    catalog_name            => 'ICEBERG_LAB',
-    endpoint                => 'https://polaris.lake.test/api/catalog/v1/native_catalog',
-    catalog_credential      => 'POLARIS_OAUTH_CRED',
-    data_storage_credential => 'MINIO_READ_CRED',
-    configuration           => SYS.JSON_OBJECT_T(
-      '{"bucketRegion":"us-east-1","namespaceSeparator":"%1F"}'),
-    enabled                 => TRUE,
-    catalog_type            => 'ICEBERG_POLARIS');
-END;
-/
-
-SELECT owner, table_name
-FROM TABLE(DBMS_CATALOG.GET_TABLES('ICEBERG_LAB'));
-
-SELECT JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_url
-FROM TABLE(DBMS_CATALOG.GET_TABLES(
-  catalog_name => 'ICEBERG_LAB', schema_name => 'NATIVE_POC',
-  table_name => 'ACCESS_TEST', column_flags => 8));
+CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
+SHOW CON_NAME
+SELECT catalog_name, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+@sql/03-read-iceberg.sql
 ```
 
 실제 비교에서는 URL에 `:443`을 명시한 마운트가 메타데이터 조회에 성공했으나 SQL 생성에서 `ORA-20006`이 발생했다. 포트를 생략한 마운트는 루트 ACE를 구성한 뒤 메타데이터 조회에 성공해 최종 시험에 사용했다. [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
 
 #### 4. 저장소 읽기와 최종 SQL 판정
 
-```sql
--- GET_TABLES가 반환한 실제 HTTPS metadata_url을 바인딩한다.
-SELECT DBMS_LOB.GETLENGTH(
-         DBMS_CLOUD.GET_OBJECT(
-           credential_name => 'MINIO_READ_CRED', object_uri => :metadata_url)
-       ) AS metadata_bytes
-FROM dual;
-
--- SQL*Plus / SQLcl. 생성된 SELECT 본문을 먼저 확인한다.
-SET LONG 100000
-SELECT DBMS_CATALOG.GENERATE_TABLE_SELECT(
-         catalog_name => 'ICEBERG_LAB', schema_name => 'NATIVE_POC',
-         table_name => 'ACCESS_TEST') AS generated_sql
-FROM dual;
-```
-
-생성된 SELECT를 실행해 전체 행을 확인한다. 같은 SELECT를 인라인 뷰로 감싸 `COUNT(*)`, `SUM(QUANTITY)` 및 `STATUS`별 건수를 확인한다. 이 PoC의 기대값은 **5행, 수량 합계 1500, PASS 3건, FAIL 2건**이다.
+같은 `IBG_POC` 세션에서 두 뷰의 실제 행 수와 수량을 확인한다. 스냅샷 메타데이터의 크기와 ID를 확인할 때는 [객체 읽기 SQL](../README.md#code-04-objects-and-views)의 첫 두 SELECT를 사용한다.
 
 ```sql
--- SQL*Plus / SQLcl. 이 블록은 위 GENERATE_TABLE_SELECT가 성공한 뒤 사용한다.
-SET SERVEROUTPUT ON
-DECLARE
-  stmt CLOB;
-  rows_out SYS_REFCURSOR;
-  n NUMBER;
-  qty NUMBER;
-  passed NUMBER;
-  failed NUMBER;
-BEGIN
-  stmt := REGEXP_REPLACE(
-    DBMS_CATALOG.GENERATE_TABLE_SELECT('ICEBERG_LAB','NATIVE_POC','ACCESS_TEST'),
-    ';[[:space:]]*$', '');
-  OPEN rows_out FOR 'SELECT id, item_name, quantity, status FROM (' ||
-                    stmt || ') ORDER BY id';
-  DBMS_SQL.RETURN_RESULT(rows_out);
-  EXECUTE IMMEDIATE
-    'SELECT COUNT(*), SUM(quantity), COUNT(CASE WHEN status=''PASS'' THEN 1 END),
-     COUNT(CASE WHEN status=''FAIL'' THEN 1 END) FROM (' || stmt || ')'
-    INTO n, qty, passed, failed;
-  DBMS_OUTPUT.PUT_LINE('rows='||n||' quantity='||qty||' PASS='||passed||' FAIL='||failed);
-END;
-/
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_test;
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file;
+SELECT status, COUNT(*) AS row_count, SUM(quantity) AS total_quantity
+FROM v_access_test GROUP BY status ORDER BY status;
 ```
 
 ### 기존 플랫폼의 최종 시험
