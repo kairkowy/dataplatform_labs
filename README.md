@@ -148,24 +148,19 @@ df -h /data/minio
 
 ##### 기존 관리자 ID 조회
 
-`ai-platform`의 root 셸에서 설정 파일에서 관리자 ID를 확인한다. 여기서 조회하는 계정은 MinIO가 기동할 때 `MINIO_ROOT_USER`와 `MINIO_ROOT_PASSWORD`로 설정하는 root 관리자다. Reader와 writer 같은 IAM 사용자는 [1-2](#storage-keys)에서 별도로 등록한다. [MinIO 관리자 자격 증명 설정](https://github.com/minio/minio/blob/master/docs/config/README.md#credentials)
+`ai-platform`의 비공개 root 터미널에서 실행한다.
 
 ```bash
-if [[ -f /etc/minio/minio.env ]]; then
-    # 관리자 ID만 표시한다.
-    grep '^MINIO_ROOT_USER=.' /etc/minio/minio.env || echo '이 파일에서 관리자 ID를 찾지 못했습니다.'
-else
-    echo '/etc/minio/minio.env 파일이 없습니다.'
-fi
+more /etc/minio/minio.env
 ```
 
-| 조회 결과 | 다음 작업 |
-| --- | --- |
-| 설정 파일에 `MINIO_ROOT_USER=…`가 보인다 | 표시된 ID와 보관한 secret을 사용한다. 기동 중인 VM에서는 [1-2의 `mc admin info`](#storage-keys)로 인증을 확인한다. 신규 설치 중 설정 파일을 이미 작성했다면 [유닛 등록](#minio-unit)으로 이동한다. |
-| **신규 VM**에서 `LoadState=not-found`이고, MinIO 프로세스와 기존 설정 파일이 모두 없다 | 아래 **신규 설치 시 관리자 계정 생성** 절에서 첫 기동에 사용할 자격 증명을 설정한다. |
-| 기존 배포에서 관리자 ID를 찾지 못했다 | `EnvironmentFiles`의 실제 경로와 기존 자격 증명 공급 위치를 확인한다. |
+`MINIO_ROOT_USER`는 MinIO 관리자 ID이고 `MINIO_ROOT_PASSWORD`는 관리자 secret이다. 두 항목에 값이 있으면 기존 자격 증명을 사용한다.
 
-##### 신규 설치 시 관리자 계정 생성
+신규 서버에서 파일이 없으면 아래 [관리자 계정 생성](#minio-admin-create)으로 이동한다. 이미 MinIO가 설치된 서버에서 파일이나 항목을 찾을 수 없으면 [서비스 실행 상태 확인](#minio-status)의 `EnvironmentFiles`에 표시된 경로를 확인한다.
+
+<a id="minio-admin-create"></a>
+
+##### 관리자 계정 생성
 
 비공개 터미널에서 아래 명령으로 관리자 secret을 생성하고, 정한 관리자 ID와 함께 비밀 저장소에 보관한다. 이 예제의 ID는 영문·숫자 3자 이상이며, secret은 아래 명령이 출력하는 64자리 16진수다.
 
