@@ -5,6 +5,7 @@ SET HISTORY OFF
 SET DEFINE ON
 SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
@@ -23,7 +24,7 @@ BEGIN
     DBMS_SHARE.CREATE_BEARER_TOKEN_CREDENTIAL(
       credential_name => 'NATIVE_POLARIS_SERVICE_CRED',
       token_endpoint  => 'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
-      client_id       => 'root',
+      client_id       => q'~&polaris_id~',
       client_secret   => q'~&polaris_secret~',
       token_scope     => 'PRINCIPAL_ROLE:ALL',
       token_refresh_rate => 59,
@@ -39,7 +40,7 @@ BEGIN
   END IF;
 END;
 /
-UNDEFINE polaris_secret minio_id minio_secret
+UNDEFINE polaris_id polaris_secret minio_id minio_secret
 CLEAR BUFFER
 SELECT credential_name, enabled FROM user_credentials
 WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');

@@ -58,7 +58,7 @@ Oracle에서 현재 Iceberg 스냅샷을 조회하고, Iceberg 테이블과 개�
 | 요청 인증 | 카탈로그 GET에 `Authorization: Bearer <access_token>` | 저장소 Credential의 access key ID와 secret key로 S3 요청에 SigV4 서명 |
 | 목적지 | `polaris-443.native-iceberg.test:443` → `10.0.123.24` | 글로벌·리전 버킷 FQDN → `10.0.163.202:443` |
 
-1. **토큰 발급.** Oracle은 등록한 OAuth 클라이언트 `root`의 자격 증명으로 `POST https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens`를 호출한다. 이 PoC는 `grant_type=client_credentials`, `scope=PRINCIPAL_ROLE:ALL`을 사용한다. `root`는 이 실습의 Polaris principal이다.
+1. **토큰 발급.** Oracle은 등록된 Polaris OAuth client ID와 secret으로 `POST https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens`를 호출한다. 이 PoC는 `grant_type=client_credentials`, `scope=PRINCIPAL_ROLE:ALL`을 사용한다. 사용할 값은 [Polaris VM에서 client ID와 secret 확인](#polaris-client-secret)에서 확인한다.
 2. **카탈로그 조회.** Oracle은 발급된 access token을 Bearer 헤더에 넣고 `GET /api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST`를 호출해 현재 메타데이터 위치를 얻는다.
 3. **파일 읽기.** Oracle은 `NATIVE_MINIO_CRED`로 서명한 요청을 버킷 호스트명으로 보낸다. 사설 DNS가 그 이름을 MinIO 사설 IP로 해석하며 JSON·Avro·Parquet는 Object storage VM에서 직접 읽는다.
 
@@ -716,7 +716,7 @@ sudo nsenter -t "$pid" -m -r -- getent ahostsv4 "ai-platform.subnet0lab23ai.labs
 sudo nsenter -t "$pid" -m -r -- curl --cacert /etc/polaris/certs/ca.crt -sS -o /dev/null -w '%{http_code}\n' "https://polaris-443.native-iceberg.test/api/catalog/v1/config"
 ```
 
-JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 이때 입력하는 **Polaris `root` OAuth client secret**과 MinIO 관리자 암호는 별개다. 스크립트는 서비스에 Java 21, Polaris VM 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다.
+JVM 기동 후 인증 전 요청에 401이 오면 DNS·TLS와 REST 리스너를 통과한 것이다. 신규 설치에서 `/etc/polaris/polaris.env`를 처음 만들 때 `Polaris OAuth secret for principal root` 프롬프트에 관리자가 secret을 정해 입력한다. 예제는 신규 client ID로 `root`를 지정한다. 기존 서비스는 [환경 파일의 실제 client ID와 secret](#polaris-client-secret)을 사용한다. 스크립트는 서비스에 Java 21, Polaris VM 사설 IP의 HTTPS 443, 서버 인증서, realm `POLARIS`, MinIO 작성기 키를 설정한다.
 
 이 실습은 단일 노드 MinIO와 Polaris의 `in-memory` 메타스토어를 사용한다. **Polaris가 재시작하면 카탈로그 등록이 사라진다.** 데이터가 남은 창고에서 시드 스크립트를 다시 실행하기 전에 권위 있는 기존 metadata URI로 테이블을 재등록한다. 아래 실습은 새 창고용이다. 운영 배포에서는 영속 메타스토어, 백업, 읽기 전용 Polaris principal을 준비한다. [Apache Polaris](https://polaris.apache.org/releases/1.6.0/) · [JDBC 메타스토어 예제](https://polaris.apache.org/guides/jdbc/)
 
@@ -762,6 +762,8 @@ done
 
 Polaris VM `aiagent`에서 OS 계정 `polaris`가 읽을 수 있는 저장소 디렉터리에 들어가 작성기를 실행한다. 예제는 REST 관리 API로 `native_catalog`를 구성하고 PyIceberg로 `NATIVE_POC.ACCESS_TEST` 테이블을 만든다. REST용 Bearer와 스토리지용 S3 자격 증명은 별도로 전달한다. `endpointInternal=https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com`를 설정하며 Oracle에 공개할 별도 S3 endpoint는 생략한다.
 
+작성기의 Polaris OAuth 입력값은 [client ID와 secret 확인](#polaris-client-secret)에서 설명하는 같은 한 쌍을 사용한다.
+
 ```bash
 pid=$(systemctl show polaris-native -p MainPID --value)
 repo=$PWD
@@ -800,14 +802,14 @@ args = parser.parse_args()
 ca = "/etc/polaris/certs/ca.crt"
 base = "https://polaris-443.native-iceberg.test"
 storage = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
-admin = "root"
-password = getpass.getpass("Polaris root OAuth client secret: ")
+client_id = getpass.getpass("Polaris OAuth client ID: ")
+password = getpass.getpass("Polaris OAuth client secret: ")
 writer_id = getpass.getpass("MinIO writer access key ID: ")
 writer_key = getpass.getpass("MinIO writer secret key: ")
 session = requests.Session()
 session.trust_env = False
 session.verify = ca
-token = session.post(base + "/api/catalog/v1/oauth/tokens", auth=(admin, password),
+token = session.post(base + "/api/catalog/v1/oauth/tokens", auth=(client_id, password),
                      data={"grant_type":"client_credentials","scope":"PRINCIPAL_ROLE:ALL"}, timeout=15)
 token.raise_for_status()
 session.headers.update({"Authorization":"Bearer " + token.json()["access_token"], "Polaris-Realm":"POLARIS"})
@@ -828,7 +830,7 @@ else:
     assert existing["storageConfigInfo"]["endpointInternal"] == storage
 
 options = {"type":"rest", "uri":base + "/api/catalog", "warehouse":"native_catalog",
-           "credential":f"{admin}:{password}", "scope":"PRINCIPAL_ROLE:ALL",
+           "credential":f"{client_id}:{password}", "scope":"PRINCIPAL_ROLE:ALL",
            "oauth2-server-uri":base + "/api/catalog/v1/oauth/tokens",
            "header.Polaris-Realm":"POLARIS", "header.X-Iceberg-Access-Delegation":"",
            "ssl.cabundle":ca, "s3.endpoint":storage, "s3.region":"us-east-1",
@@ -1152,7 +1154,7 @@ ORDER BY principal, host;
 
 ## 7. IBG_POC로 카탈로그 마운트와 파일 조회
 
-이 절은 모두 **DB서버 VM `db-26-2`에서 `IBG_POC`로 직접 로그인한 `ORCLPDB2` 세션**에서 실행합니다. 두 가지 조회 경로를 실습합니다.
+이 절의 SQL은 모두 **DB서버 VM `db-26-2`에서 `IBG_POC`로 직접 로그인한 `ORCLPDB2` 세션**에서 실행합니다. 두 가지 조회 경로를 실습합니다.
 
 | 조회하려는 대상 | 사용할 구문 |
 | --- | --- |
@@ -1199,27 +1201,47 @@ SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 ```
 
-3·4절에서 설정한 실습용 키를 사용합니다. 아래 세 명령을 **한 블록씩** 실행하고, 값을 입력한 뒤 Enter를 눌러 `SQL>`가 돌아오면 다음 블록을 복사합니다.
+<a id="polaris-client-secret"></a>
 
-1. Polaris OAuth 클라이언트 `root`의 secret을 입력합니다.
+**Polaris VM `aiagent`의 별도 OS 터미널에서 확인합니다.** 이 실습에서 `polaris-native.service`는 `/etc/polaris/polaris.env`를 읽습니다. `POLARIS_BOOTSTRAP_CREDENTIALS` 값의 쉼표로 구분한 세 필드는 `realm,client_id,client_secret` 순서입니다. 신규 설치 스크립트는 `Polaris OAuth secret for principal root` 프롬프트에서 관리자가 입력한 값을 세 번째 필드에 저장합니다. 이미 설치된 `aiagent`에서는 아래 두 명령으로 **같은 항목의 ID와 secret**을 확인합니다. [Apache Polaris의 bootstrap 필드 설명](https://polaris.apache.org/blog/2026/04/04/build-a-local-open-data-lakehouse-with-k3d-apache-ozone-apache-polaris-and-trino/)
+
+```bash
+# 두 번째 필드: OAuth client ID
+sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $2}' /etc/polaris/polaris.env
+```
+
+```bash
+# 세 번째 필드: OAuth client secret. 본인만 보는 터미널에서 실행합니다.
+sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $3}' /etc/polaris/polaris.env
+```
+
+**DB서버 VM `db-26-2`의 SQL*Plus로 돌아옵니다.** `ACCEPT polaris_id`에는 두 번째 필드, `ACCEPT polaris_secret`에는 세 번째 필드를 입력합니다. Oracle은 이 한 쌍으로 Polaris에 Bearer 토큰을 요청합니다. 아래 명령을 한 블록씩 실행하고 값을 입력한 뒤 `SQL>`가 다시 나타날 때 다음 블록을 복사합니다.
+
+1. Polaris OAuth client ID를 입력합니다.
+
+```sql
+ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
+```
+
+2. 같은 Polaris OAuth 클라이언트의 secret을 입력합니다.
 
 ```sql
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
 ```
 
-2. MinIO 읽기 계정의 access key ID를 입력합니다.
+3. MinIO 읽기 계정의 access key ID를 입력합니다.
 
 ```sql
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ```
 
-3. 같은 MinIO 계정의 secret key를 입력합니다.
+4. 같은 MinIO 계정의 secret key를 입력합니다.
 
 ```sql
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
 ```
 
-세 값을 입력한 **같은 세션**에서 아래 블록을 실행합니다. 기존 자격 증명은 유지하고 누락된 항목을 생성합니다. 등록 후 SQL*Plus 입력 변수와 SQL 버퍼를 비웁니다.
+네 값을 입력한 **같은 세션**에서 아래 블록을 실행합니다. 기존 자격 증명은 유지하고 누락된 항목을 생성합니다. 등록 후 SQL*Plus 입력 변수와 SQL 버퍼를 비웁니다.
 
 ```sql
 DECLARE
@@ -1236,7 +1258,7 @@ BEGIN
     DBMS_SHARE.CREATE_BEARER_TOKEN_CREDENTIAL(
       credential_name => 'NATIVE_POLARIS_SERVICE_CRED',
       token_endpoint  => 'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
-      client_id       => 'root',
+      client_id       => q'~&polaris_id~',
       client_secret   => q'~&polaris_secret~',
       token_scope     => 'PRINCIPAL_ROLE:ALL',
       token_refresh_rate => 59,
@@ -1252,7 +1274,7 @@ BEGIN
   END IF;
 END;
 /
-UNDEFINE polaris_secret minio_id minio_secret
+UNDEFINE polaris_id polaris_secret minio_id minio_secret
 CLEAR BUFFER
 ```
 
@@ -1644,9 +1666,10 @@ with oracledb.connect(user="IBG_POC", password=getpass.getpass("IBG_POC password
         if "NATIVE_POLARIS_SERVICE_CRED" not in existing:
             c.execute("""begin dbms_share.create_bearer_token_credential(
               credential_name=>'NATIVE_POLARIS_SERVICE_CRED',token_endpoint=>'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
-              client_id=>'root',client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
+              client_id=>:client_id,client_secret=>:secret,token_scope=>'PRINCIPAL_ROLE:ALL',
               token_refresh_rate=>59,grant_type=>'client_credentials'); end;""",
-              secret=getpass.getpass("Polaris OAuth secret: "))
+              client_id=getpass.getpass("Polaris OAuth client ID: "),
+              secret=getpass.getpass("Polaris OAuth client secret: "))
         if "NATIVE_MINIO_CRED" not in existing:
             c.execute("""begin dbms_cloud.create_credential(credential_name=>'NATIVE_MINIO_CRED',
               username=>:access_id,password=>:secret); end;""", access_id=getpass.getpass("MinIO read access key ID: "),

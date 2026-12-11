@@ -315,7 +315,7 @@ ORDER BY principal, host;
 
 ## 7. IBG_POC로 카탈로그 마운트와 파일 조회
 
-이 절은 모두 **DB서버 VM `db-26-2`에서 `IBG_POC`로 직접 로그인한 `ORCLPDB2` 세션**에서 실행합니다. 두 가지 조회 경로를 실습합니다.
+이 절의 SQL은 모두 **DB서버 VM `db-26-2`에서 `IBG_POC`로 직접 로그인한 `ORCLPDB2` 세션**에서 실행합니다. 두 가지 조회 경로를 실습합니다.
 
 | 조회하려는 대상 | 사용할 구문 |
 | --- | --- |
@@ -362,27 +362,47 @@ SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 ```
 
-3·4절에서 설정한 실습용 키를 사용합니다. 아래 세 명령을 **한 블록씩** 실행하고, 값을 입력한 뒤 Enter를 눌러 `SQL>`가 돌아오면 다음 블록을 복사합니다.
+<a id="polaris-client-secret"></a>
 
-1. Polaris OAuth 클라이언트 `root`의 secret을 입력합니다.
+**Polaris VM `aiagent`의 별도 OS 터미널에서 확인합니다.** 이 실습에서 `polaris-native.service`는 `/etc/polaris/polaris.env`를 읽습니다. `POLARIS_BOOTSTRAP_CREDENTIALS` 값의 쉼표로 구분한 세 필드는 `realm,client_id,client_secret` 순서입니다. 신규 설치 스크립트는 `Polaris OAuth secret for principal root` 프롬프트에서 관리자가 입력한 값을 세 번째 필드에 저장합니다. 이미 설치된 `aiagent`에서는 아래 두 명령으로 **같은 항목의 ID와 secret**을 확인합니다. [Apache Polaris의 bootstrap 필드 설명](https://polaris.apache.org/blog/2026/04/04/build-a-local-open-data-lakehouse-with-k3d-apache-ozone-apache-polaris-and-trino/)
+
+```bash
+# 두 번째 필드: OAuth client ID
+sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $2}' /etc/polaris/polaris.env
+```
+
+```bash
+# 세 번째 필드: OAuth client secret. 본인만 보는 터미널에서 실행합니다.
+sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $3}' /etc/polaris/polaris.env
+```
+
+**DB서버 VM `db-26-2`의 SQL*Plus로 돌아옵니다.** `ACCEPT polaris_id`에는 두 번째 필드, `ACCEPT polaris_secret`에는 세 번째 필드를 입력합니다. Oracle은 이 한 쌍으로 Polaris에 Bearer 토큰을 요청합니다. 아래 명령을 한 블록씩 실행하고 값을 입력한 뒤 `SQL>`가 다시 나타날 때 다음 블록을 복사합니다.
+
+1. Polaris OAuth client ID를 입력합니다.
+
+```sql
+ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
+```
+
+2. 같은 Polaris OAuth 클라이언트의 secret을 입력합니다.
 
 ```sql
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
 ```
 
-2. MinIO 읽기 계정의 access key ID를 입력합니다.
+3. MinIO 읽기 계정의 access key ID를 입력합니다.
 
 ```sql
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ```
 
-3. 같은 MinIO 계정의 secret key를 입력합니다.
+4. 같은 MinIO 계정의 secret key를 입력합니다.
 
 ```sql
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
 ```
 
-세 값을 입력한 **같은 세션**에서 아래 블록을 실행합니다. 기존 자격 증명은 유지하고 누락된 항목을 생성합니다. 등록 후 SQL*Plus 입력 변수와 SQL 버퍼를 비웁니다.
+네 값을 입력한 **같은 세션**에서 아래 블록을 실행합니다. 기존 자격 증명은 유지하고 누락된 항목을 생성합니다. 등록 후 SQL*Plus 입력 변수와 SQL 버퍼를 비웁니다.
 
 ```sql
 DECLARE
@@ -399,7 +419,7 @@ BEGIN
     DBMS_SHARE.CREATE_BEARER_TOKEN_CREDENTIAL(
       credential_name => 'NATIVE_POLARIS_SERVICE_CRED',
       token_endpoint  => 'https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens',
-      client_id       => 'root',
+      client_id       => q'~&polaris_id~',
       client_secret   => q'~&polaris_secret~',
       token_scope     => 'PRINCIPAL_ROLE:ALL',
       token_refresh_rate => 59,
@@ -415,7 +435,7 @@ BEGIN
   END IF;
 END;
 /
-UNDEFINE polaris_secret minio_id minio_secret
+UNDEFINE polaris_id polaris_secret minio_id minio_secret
 CLEAR BUFFER
 ```
 

@@ -13,14 +13,14 @@ args = parser.parse_args()
 ca = "/etc/polaris/certs/ca.crt"
 base = "https://polaris-443.native-iceberg.test"
 storage = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
-admin = "root"
-password = getpass.getpass("Polaris root OAuth client secret: ")
+client_id = getpass.getpass("Polaris OAuth client ID: ")
+password = getpass.getpass("Polaris OAuth client secret: ")
 writer_id = getpass.getpass("MinIO writer access key ID: ")
 writer_key = getpass.getpass("MinIO writer secret key: ")
 session = requests.Session()
 session.trust_env = False
 session.verify = ca
-token = session.post(base + "/api/catalog/v1/oauth/tokens", auth=(admin, password),
+token = session.post(base + "/api/catalog/v1/oauth/tokens", auth=(client_id, password),
                      data={"grant_type":"client_credentials","scope":"PRINCIPAL_ROLE:ALL"}, timeout=15)
 token.raise_for_status()
 session.headers.update({"Authorization":"Bearer " + token.json()["access_token"], "Polaris-Realm":"POLARIS"})
@@ -41,7 +41,7 @@ else:
     assert existing["storageConfigInfo"]["endpointInternal"] == storage
 
 options = {"type":"rest", "uri":base + "/api/catalog", "warehouse":"native_catalog",
-           "credential":f"{admin}:{password}", "scope":"PRINCIPAL_ROLE:ALL",
+           "credential":f"{client_id}:{password}", "scope":"PRINCIPAL_ROLE:ALL",
            "oauth2-server-uri":base + "/api/catalog/v1/oauth/tokens",
            "header.Polaris-Realm":"POLARIS", "header.X-Iceberg-Access-Delegation":"",
            "ssl.cabundle":ca, "s3.endpoint":storage, "s3.region":"us-east-1",
