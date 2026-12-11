@@ -1910,6 +1910,11 @@ SELECT username AS polaris_client_id
 FROM user_credentials
 WHERE credential_name = 'NATIVE_POLARIS_SERVICE_CRED$TOKEN_REFRESH_CRED';
 ```
+```text
+POLARIS_CLIENT_ID
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+native-polaris-root
+```
 
 검증 VM에서는 조회된 ID가 Polaris의 `root` principal에 발급된 client ID와 일치합니다. `NATIVE_POLARIS_SERVICE_CRED`가 이미 활성화된 상태에서 기존 카탈로그를 조회할 때는 아래 `ACCEPT` 입력을 건너뜁니다.
 
@@ -1986,6 +1991,12 @@ CLEAR BUFFER
 SELECT credential_name, enabled FROM user_credentials
 WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
 ```
+```text
+CREDENTIAL_NAME                ENABLED
+------------------------------ ---------------
+NATIVE_MINIO_CRED              TRUE
+NATIVE_POLARIS_SERVICE_CRED    TRUE
+```
 
 <a id="code-02-mount"></a>
 
@@ -2022,7 +2033,26 @@ END;
 
 ```sql
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+```
+```text
+CATALOG_NAME                   CATALOG_TYPE                                                                               IS_ENABLE
+------------------------------ ------------------------------------------------------------------------------------------ ---------
+MINIO_NATIVE_ONPREM            ICEBERG                                                                                    YES
+```
+
+```sql
 SELECT owner, table_name FROM TABLE(DBMS_CATALOG.GET_TABLES('MINIO_NATIVE_ONPREM'));
+```
+```text
+OWNER
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TABLE_NAME
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+NATIVE_POC
+ACCESS_TEST
+
+NATIVE_POC
+FILE_INVENTORY
 ```
 
 <a id="inventory-view"></a>
