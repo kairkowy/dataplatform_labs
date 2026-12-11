@@ -150,11 +150,15 @@ df -h /data/minio
 
 `ai-platform`의 비공개 root 터미널에서 실행한다.
 
-```bash
+```text
 more /etc/minio/minio.env
+MINIO_ROOT_USER=nativepocadmin
+MINIO_ROOT_PASSWORD=****
+MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com
+MINIO_SITE_REGION=us-east-1
 ```
 
-`MINIO_ROOT_USER`는 MinIO 관리자 ID이고 `MINIO_ROOT_PASSWORD`는 관리자 secret이다. 두 항목에 값이 있으면 기존 자격 증명을 사용한다.
+`MINIO_ROOT_USER`는 MinIO 관리자 ID이고 `MINIO_ROOT_PASSWORD`는 관리자 비밀번호다. 터미널에는 실제 값이 표시된다. 이 문서에서는 비밀번호가 노출되지 않도록 `****`로 가렸다. 두 항목에 값이 있으면 기존 자격 증명을 사용한다.
 
 신규 서버에서 파일이 없으면 아래 [관리자 계정 생성](#minio-admin-create)으로 이동한다. 이미 MinIO가 설치된 서버에서 파일이나 항목을 찾을 수 없으면 [서비스 실행 상태 확인](#minio-status)의 `EnvironmentFiles`에 표시된 경로를 확인한다.
 
