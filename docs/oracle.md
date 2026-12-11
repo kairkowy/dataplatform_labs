@@ -355,7 +355,7 @@ WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 
 #### SQL*Plus에 Polaris와 MinIO 자격 증명 등록
 
-[2-2에서 발급한 Polaris client ID·secret](../README.md#polaris-client-secret)과 [1-2의 MinIO reader ID·secret](../README.md#storage-keys)을 준비한다.
+[Polaris에서 발급한 client ID·secret](../README.md#polaris-client-secret)과 [MinIO Reader ID·secret](../README.md#storage-keys)을 준비한다.
 
 **DB서버 VM `db-26-2`의 `IBG_POC@ORCLPDB2` SQL*Plus 세션에서 진행합니다.** 아래 입력은 신규 Oracle Credential을 만들 때 사용합니다. 다음 PL/SQL은 이미 있는 Credential을 유지하므로 발급 실습만으로 기존 마운트의 키가 바뀌지는 않습니다.
 
@@ -545,7 +545,7 @@ SELECT DBMS_CATALOG.GENERATE_TABLE_SELECT('MINIO_NATIVE_ONPREM', 'NATIVE_POC', '
 
 #### ACCESS_TEST가 만든 Parquet 객체 읽기
 
-[1-4 샘플데이터 준비](../README.md#seed)에서 출력한 `PARQUET_URI` 중 하나를 사용한다. 아래 주소는 검증 VM의 실제 파일이다. 새로 커밋했다면 `DEFINE` 줄의 주소를 자신의 출력값으로 바꾼다. `IBG_POC@ORCLPDB2`에서 같은 주소로 파일을 읽고 외부 테이블을 만든다.
+[추가 실습의 샘플데이터 준비](../README.md#seed)에서 출력한 `PARQUET_URI` 중 하나를 사용한다. 아래 주소는 검증 VM의 실제 파일이다. 새로 커밋했다면 `DEFINE` 줄의 주소를 자신의 출력값으로 바꾼다. `IBG_POC@ORCLPDB2`에서 같은 주소로 파일을 읽고 외부 테이블을 만든다.
 
 ```sql
 SET DEFINE ON
@@ -782,7 +782,7 @@ SELECT grantee, privilege FROM dba_tab_privs
 WHERE type = 'DIRECTORY' AND table_name = 'DATA_PUMP_DIR' AND grantee = 'IBG_POC';
 ```
 
-새 창고에서는 `file_uri_list`를 [1-4](../README.md#seed)의 `PARQUET_URI`로 바꾼다. 이제 `SQL>`에서 다시 `IBG_POC`로 접속한다. `XT_CLOUD_FILE`은 이 선택 예제에서 한 번 생성하는 테이블이다.
+새 창고에서는 `file_uri_list`를 [샘플데이터 준비](../README.md#seed)의 `PARQUET_URI`로 바꾼다. 이제 `SQL>`에서 다시 `IBG_POC`로 접속한다. `XT_CLOUD_FILE`은 이 선택 예제에서 한 번 생성하는 테이블이다.
 
 ```sql
 CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com

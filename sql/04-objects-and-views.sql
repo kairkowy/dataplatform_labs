@@ -3,7 +3,7 @@ WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 SET DEFINE ON
 SET VERIFY OFF
 SHOW CON_NAME
--- 1-4에서 출력한 PARQUET_URI 중 하나를 지정한다. 아래는 검증 VM의 파일이다.
+-- ACCESS_TEST 샘플데이터 준비에서 출력한 PARQUET_URI 중 하나를 지정한다. 아래는 검증 VM의 파일이다.
 COLUMN file_header FORMAT A11
 DEFINE access_parquet_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet'
 

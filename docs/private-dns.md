@@ -226,13 +226,13 @@ echo 'DNS 및 TLS 검증 성공'
 )
 ```
 
-신규 구축은 이제 [1-2에서 MinIO 키와 버킷을 준비](../README.md#storage-keys)하고 [1-4에서 Iceberg를 커밋](../README.md#seed)한 뒤 [2-2에서 Oracle용 카탈로그 키를 발급](../README.md#polaris-client-secret)한다.
+HTTPS 점검을 마치면 [데이터 준비](../README.md#inventory-data)에서 버킷과 원천 파일을 준비한 뒤 [파이프라인 구성](../README.md#inventory-pipelines)으로 이동한다.
 
 <a id="troubleshooting"></a>
 
 ### 어느 단계에서 실패했는지 확인하기
 
-DNS 요청을 확인하려면 Polaris VM의 별도 터미널에서 다음 명령을 실행한 후 DB서버 VM에서 5-6의 조회를 반복한다. 확인이 끝나면 `Ctrl+C`로 캡처를 종료한다.
+DNS 요청을 확인하려면 Polaris VM의 별도 터미널에서 다음 명령을 실행한 후 DB서버 VM에서 [파일 목록 또는 CSV 조회](../README.md#inventory-query)를 반복한다. 확인이 끝나면 `Ctrl+C`로 캡처를 종료한다.
 
 ```bash
 sudo tcpdump -n -i any "host 10.0.19.2 and tcp port 53"
