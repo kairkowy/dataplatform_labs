@@ -1,4 +1,4 @@
-"""Create three CSV and two Parquet source files for the inventory lab."""
+"""Create three CSV and two Parquet files with 30 orders each."""
 import csv
 import io
 from pathlib import Path
@@ -6,8 +6,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-source = Path("source")
-source.mkdir(exist_ok=True)
+source = Path("source/30-orders")
+source.mkdir(parents=True, exist_ok=True)
 columns = ["order_id", "product", "quantity"]
 samples = {
     "orders_01.csv": [(1001, "NOTEBOOK", 2), (1002, "PEN", 5), (1003, "FOLDER", 3)],
@@ -16,7 +16,15 @@ samples = {
     "orders_04.parquet": [(1008, "TAPE", 2), (1009, "PAPER", 7)],
     "orders_05.parquet": [(1010, "CARD", 3), (1011, "LABEL", 9)],
 }
+products = ["NOTEBOOK", "PEN", "FOLDER", "PENCIL", "RULER", "ERASER", "CLIP",
+            "TAPE", "PAPER", "CARD", "LABEL", "MARKER", "BINDER"]
+next_order_id = 1012
 for name, rows in samples.items():
+    # 기존 주문을 유지하고, 새 주문 ID가 파일 전체에서 한 번만 나오도록 채운다.
+    while len(rows) < 30:
+        index = next_order_id - 1012
+        rows.append((next_order_id, products[index % len(products)], 1 + index % 9))
+        next_order_id += 1
     if name.endswith(".csv"):
         out = io.StringIO()
         csv.writer(out, lineterminator="\n").writerows([columns, *rows])
@@ -32,4 +40,4 @@ for name, rows in samples.items():
     else:
         with path.open("xb") as handle:
             handle.write(body)
-    print(name, len(body))
+    print(name, len(rows), "orders", len(body), "bytes")

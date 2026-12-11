@@ -11,9 +11,11 @@ import requests
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from pyiceberg.catalog import load_catalog
+from pyiceberg.expressions import In
 
 bucket = "iceberg-native-poc"
-prefix = "iceberg/incoming/file-inventory/"
+source_root = "iceberg/incoming/file-inventory/"
+prefix = source_root + "30-orders/"
 endpoint = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
 base = "https://polaris-443.native-iceberg.test"
 ca = os.environ["ICEBERG_CA_FILE"]
@@ -121,21 +123,31 @@ with open(".file-inventory.lock","a") as lock:
     if len(known) != len(prior):
         raise RuntimeError("Duplicate object keys in inventory")
     added = []
+    previous_sample_keys = []
     for key in keys:
         row = read_source(key)
         old = known.get(row["OBJECT_KEY"])
         if old is None:
             added.append(row)
+            # 구판의 같은 샘플만 다음 스냅샷에서 교체한다. 이전 객체와 스냅샷은 보존된다.
+            name_in_batch = row["FILE_NAME"]
+            previous_key = source_root + name_in_batch
+            if previous_key in known and re.fullmatch(r"orders_(?:0[1-3][.]csv|0[45][.]parquet)", name_in_batch):
+                previous_sample_keys.append(previous_key)
         elif old != row:
             raise RuntimeError(f"Catalog row differs: {key}")
     if added:
-        table.append(pa.Table.from_pylist(added, schema=schema))
+        batch = pa.Table.from_pylist(added, schema=schema)
+        if previous_sample_keys:
+            table.overwrite(batch, overwrite_filter=In("OBJECT_KEY", previous_sample_keys))
+        else:
+            table.append(batch)
     table.refresh()
     # 성공한 커밋의 메타데이터 위치만 보관한다. 재실행 시 최신 포인터를 보완한다.
     uri = table.metadata_location
     saved = optional(s3.get_object, Key=pointer_key)
     if not saved or saved["Body"].read().decode().strip() != uri:
         s3.put_object(Bucket=bucket, Key=pointer_key, Body=(uri+"\n").encode())
-    print("SOURCES", len(keys), "NEW_ROWS", len(added), "INVENTORY_ROWS", table.scan().count())
+    print("SOURCES", len(keys), "WRITTEN_ROWS", len(added), "INVENTORY_ROWS", table.scan().count())
     print("SNAPSHOT", table.current_snapshot().snapshot_id)
     print("METADATA", uri)

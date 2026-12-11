@@ -15,8 +15,8 @@ s3 = boto3.client(
 bucket = "iceberg-native-poc"
 for name in ("orders_01.csv", "orders_02.csv", "orders_03.csv",
              "orders_04.parquet", "orders_05.parquet"):
-    source = Path("source") / name
-    key = "iceberg/incoming/file-inventory/" + name
+    source = Path("source/30-orders") / name
+    key = "iceberg/incoming/file-inventory/30-orders/" + name
     body = source.read_bytes()
     digest = hashlib.sha256(body).hexdigest()
     # 기존 객체는 HEAD로 확인한다. 새 키만 조건부 업로드한다.

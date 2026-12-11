@@ -2,7 +2,7 @@
 
 # 폐쇄망 Oracle 26ai와 MinIO Iceberg 구축 가이드
 
-**원천 파일 예제**는 [데이터 준비](#inventory-data) → [파이프라인 구성](#inventory-pipelines) → [조회](#inventory-query) 순서다. 원천 파일 5개를 MinIO에 업로드하고, 파일당 한 행을 Iceberg에 적재한다. Oracle에서 이 목록을 조회한 뒤, 선택한 CSV 안의 주문을 SQL로 읽는다.
+**원천 파일 예제**는 [데이터 준비](#inventory-data) → [파이프라인 구성](#inventory-pipelines) → [조회](#inventory-query) 순서다. 주문 30건씩 담은 원천 파일 5개를 MinIO에 업로드하고, 파일당 한 행을 Iceberg에 적재한다. Oracle에서 이 목록을 조회한 뒤, 선택한 CSV 안의 주문을 SQL로 읽는다.
 
 | 파이프라인 | 담당 컴포넌트 | 결과 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 | 1~4. 기반 구성 | [MinIO 설치](#minio) → [Polaris 설치](#polaris) → [TLS 인증서](#tls) → [사설 DNS와 HTTPS 기동](#dns) | DB에서 Polaris와 두 S3 버킷 이름을 사설 IP로 해석하고 HTTPS 443 연결 검증 |
 | 5. 데이터 준비 | [MinIO Reader·Writer](#storage-keys) → [버킷 생성](#bucket) → [원천 파일 생성](#source-files) → [업로드](#source-upload) | MinIO에 CSV 3개와 Parquet 2개 저장 |
 | 6. 파이프라인 구성 | [PyIceberg 적재와 Polaris 커밋](#inventory-commit) → [Oracle 카탈로그 마운트와 파일 목록 뷰](#inventory-mount) → [선택한 CSV 연결](#inventory-csv) | SQL*Plus에서 파일 목록 뷰와 CSV 외부 테이블 생성 |
-| 7. 조회 | [파일 목록 → 선택한 CSV의 주문](#inventory-query) | 파일 5개, 주문 3건, 수량 합계 10 |
+| 7. 조회 | [파일 목록 → 선택한 CSV의 주문](#inventory-query) | 파일 5개, 선택한 CSV의 주문 30건·수량 합계 145 |
 | 추가 실습 | [ACCESS_TEST 샘플데이터 준비와 조회](#access-test-lab) | 장비 수량 데이터 5행, 수량 합계 1,500 |
 | 8. 운영 | [서비스 시작·중지·재시작](#operations) | 재시작 후 카탈로그와 SQL 조회 확인 |
 
@@ -732,7 +732,7 @@ HTTPS 확인이 끝나면 오브젝트 스토리지 VM으로 돌아와 MinIO 계
 
 ## 5. 데이터 준비
 
-**실행 서버**　오브젝트 스토리지 VM `ai-platform`. CSV 3개와 Parquet 2개에 주문 예제를 담는다. 각 파일에는 `order_id`, `product`, `quantity` 열이 있다. [원천 파일 5개](samples/file-inventory/)
+**실행 서버**　오브젝트 스토리지 VM `ai-platform`. CSV 3개와 Parquet 2개에 각각 주문 30건을 담는다. 전체 150건의 주문 ID는 파일 간에 중복되지 않는다. 각 파일에는 `order_id`, `product`, `quantity` 열이 있다. [원천 파일 5개](samples/file-inventory/)
 
 <a id="storage-keys"></a>
 
@@ -957,7 +957,7 @@ export AWS_EC2_METADATA_DISABLED=true NO_PROXY='*' no_proxy='*'
 
 ```bash
 python - <<'PY'
-"""Create three CSV and two Parquet source files for the inventory lab."""
+"""Create three CSV and two Parquet files with 30 orders each."""
 import csv
 import io
 from pathlib import Path
@@ -965,8 +965,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-source = Path("source")
-source.mkdir(exist_ok=True)
+source = Path("source/30-orders")
+source.mkdir(parents=True, exist_ok=True)
 columns = ["order_id", "product", "quantity"]
 samples = {
     "orders_01.csv": [(1001, "NOTEBOOK", 2), (1002, "PEN", 5), (1003, "FOLDER", 3)],
@@ -975,7 +975,15 @@ samples = {
     "orders_04.parquet": [(1008, "TAPE", 2), (1009, "PAPER", 7)],
     "orders_05.parquet": [(1010, "CARD", 3), (1011, "LABEL", 9)],
 }
+products = ["NOTEBOOK", "PEN", "FOLDER", "PENCIL", "RULER", "ERASER", "CLIP",
+            "TAPE", "PAPER", "CARD", "LABEL", "MARKER", "BINDER"]
+next_order_id = 1012
 for name, rows in samples.items():
+    # 기존 주문을 유지하고, 새 주문 ID가 파일 전체에서 한 번만 나오도록 채운다.
+    while len(rows) < 30:
+        index = next_order_id - 1012
+        rows.append((next_order_id, products[index % len(products)], 1 + index % 9))
+        next_order_id += 1
     if name.endswith(".csv"):
         out = io.StringIO()
         csv.writer(out, lineterminator="\n").writerows([columns, *rows])
@@ -991,15 +999,15 @@ for name, rows in samples.items():
     else:
         with path.open("xb") as handle:
             handle.write(body)
-    print(name, len(body))
+    print(name, len(rows), "orders", len(body), "bytes")
 PY
 ```
 ```text
-orders_01.csv 67
-orders_02.csv 53
-orders_03.csv 52
-orders_04.parquet 1073
-orders_05.parquet 1073
+orders_01.csv 30 orders 427 bytes
+orders_02.csv 30 orders 422 bytes
+orders_03.csv 30 orders 423 bytes
+orders_04.parquet 30 orders 1369 bytes
+orders_05.parquet 30 orders 1369 bytes
 ```
 
 <a id="source-upload"></a>
@@ -1033,8 +1041,8 @@ s3 = boto3.client(
 bucket = "iceberg-native-poc"
 for name in ("orders_01.csv", "orders_02.csv", "orders_03.csv",
              "orders_04.parquet", "orders_05.parquet"):
-    source = Path("source") / name
-    key = "iceberg/incoming/file-inventory/" + name
+    source = Path("source/30-orders") / name
+    key = "iceberg/incoming/file-inventory/30-orders/" + name
     body = source.read_bytes()
     digest = hashlib.sha256(body).hexdigest()
     # 기존 객체는 HEAD로 확인한다. 새 키만 조건부 업로드한다.
@@ -1059,11 +1067,11 @@ for name in ("orders_01.csv", "orders_02.csv", "orders_03.csv",
 PY
 ```
 ```text
-iceberg/incoming/file-inventory/orders_01.csv 67
-iceberg/incoming/file-inventory/orders_02.csv 53
-iceberg/incoming/file-inventory/orders_03.csv 52
-iceberg/incoming/file-inventory/orders_04.parquet 1073
-iceberg/incoming/file-inventory/orders_05.parquet 1073
+iceberg/incoming/file-inventory/30-orders/orders_01.csv 427
+iceberg/incoming/file-inventory/30-orders/orders_02.csv 422
+iceberg/incoming/file-inventory/30-orders/orders_03.csv 423
+iceberg/incoming/file-inventory/30-orders/orders_04.parquet 1369
+iceberg/incoming/file-inventory/30-orders/orders_05.parquet 1369
 ```
 
 <a id="inventory-pipelines"></a>
@@ -1074,15 +1082,15 @@ iceberg/incoming/file-inventory/orders_05.parquet 1073
 
 ### 6-1. Iceberg 테이블 → Polaris 카탈로그 등록 파이프라인
 
-**Iceberg 적재 엔진은 PyIceberg 0.12.0이며, 실행 서버는 `ai-platform`이다.** 아래 배치를 실행하면 MinIO의 원천 경로를 열거하고 객체 키에서 파일명·형식·조회 URI를 만들고 MinIO의 HEAD 응답에서 크기·업로드 시각·SHA-256 속성을 읽는다. **Iceberg의 한 행은 원천 파일 하나**다. 예를 들어 주문 3건이 든 `orders_01.csv`가 파일 목록에서 차지하는 행은 하나다.
+**Iceberg 적재 엔진은 PyIceberg 0.12.0이며, 실행 서버는 `ai-platform`이다.** 아래 배치를 실행하면 MinIO의 원천 경로를 열거하고 객체 키에서 파일명·형식·조회 URI를 만들고 MinIO의 HEAD 응답에서 크기·업로드 시각·SHA-256 속성을 읽는다. **Iceberg의 한 행은 원천 파일 하나**다. 예를 들어 주문 30건이 든 `orders_01.csv`가 파일 목록에서 차지하는 행은 하나다.
 
 | 순서 | 실행 주체와 호출 | 기록되는 내용 |
 | --- | --- | --- |
 | ① 테이블 준비 | PyIceberg의 `create_table` 또는 `load_table` | Polaris의 `native_catalog.NATIVE_POC.FILE_INVENTORY`와 MinIO의 테이블 위치 연결 |
-| ② 데이터 쓰기 | PyIceberg의 `table.append(pa.Table.from_pylist(added, schema=schema))` | 파일별 메타정보 5행을 담은 Parquet와 Iceberg 매니페스트·메타데이터를 MinIO의 `iceberg/NATIVE_POC/FILE_INVENTORY/`에 기록 |
-| ③ 커밋 | 같은 `append` 호출이 Polaris REST API에 커밋 요청 | Polaris가 현재 메타데이터 위치를 갱신. 이후 Oracle이 새 스냅샷 조회 가능 |
+| ② 데이터 쓰기 | PyIceberg의 `table.append(batch)` | 파일별 메타정보 5행을 담은 Parquet와 Iceberg 매니페스트·메타데이터를 MinIO의 `iceberg/NATIVE_POC/FILE_INVENTORY/`에 기록 |
+| ③ 커밋 | PyIceberg가 Polaris REST API에 커밋 요청 | Polaris가 현재 메타데이터 위치를 갱신. 이후 Oracle이 새 스냅샷 조회 가능 |
 
-적재 방식은 **수동 배치**다. MinIO에 원천 파일을 올린 시점과 Polaris에서 새 파일 목록을 볼 수 있는 시점 사이에는 이 커밋 단계가 있다. 새 파일을 올린 뒤 이 단계를 다시 실행하면 새 객체 키에 해당하는 행을 추가한다. 카탈로그 쓰기에는 Polaris OAuth 자격 증명, MinIO 객체 쓰기에는 앞에서 입력한 S3 Writer 자격 증명을 사용한다. [PyIceberg 쓰기 API](https://py.iceberg.apache.org/api/)
+적재 방식은 **수동 배치**다. 이전 샘플이 등록된 환경에서는 `table.overwrite`가 해당 파일의 목록 행만 새 객체 키로 교체한다. 이전 객체와 스냅샷은 보존된다. MinIO에 원천 파일을 올린 시점과 Polaris에서 새 파일 목록을 볼 수 있는 시점 사이에는 이 커밋 단계가 있다. 새 파일을 올린 뒤 이 단계를 다시 실행하면 새 객체 키에 해당하는 행을 추가한다. 카탈로그 쓰기에는 Polaris OAuth 자격 증명, MinIO 객체 쓰기에는 앞에서 입력한 S3 Writer 자격 증명을 사용한다. [PyIceberg 쓰기 API](https://py.iceberg.apache.org/api/)
 
 ```bash
 read -rp 'Polaris catalog writer client ID: ' POLARIS_CLIENT_ID
@@ -1107,9 +1115,11 @@ import requests
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from pyiceberg.catalog import load_catalog
+from pyiceberg.expressions import In
 
 bucket = "iceberg-native-poc"
-prefix = "iceberg/incoming/file-inventory/"
+source_root = "iceberg/incoming/file-inventory/"
+prefix = source_root + "30-orders/"
 endpoint = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
 base = "https://polaris-443.native-iceberg.test"
 ca = os.environ["ICEBERG_CA_FILE"]
@@ -1217,38 +1227,48 @@ with open(".file-inventory.lock","a") as lock:
     if len(known) != len(prior):
         raise RuntimeError("Duplicate object keys in inventory")
     added = []
+    previous_sample_keys = []
     for key in keys:
         row = read_source(key)
         old = known.get(row["OBJECT_KEY"])
         if old is None:
             added.append(row)
+            # 구판의 같은 샘플만 다음 스냅샷에서 교체한다. 이전 객체와 스냅샷은 보존된다.
+            name_in_batch = row["FILE_NAME"]
+            previous_key = source_root + name_in_batch
+            if previous_key in known and re.fullmatch(r"orders_(?:0[1-3][.]csv|0[45][.]parquet)", name_in_batch):
+                previous_sample_keys.append(previous_key)
         elif old != row:
             raise RuntimeError(f"Catalog row differs: {key}")
     if added:
-        table.append(pa.Table.from_pylist(added, schema=schema))
+        batch = pa.Table.from_pylist(added, schema=schema)
+        if previous_sample_keys:
+            table.overwrite(batch, overwrite_filter=In("OBJECT_KEY", previous_sample_keys))
+        else:
+            table.append(batch)
     table.refresh()
     # 성공한 커밋의 메타데이터 위치만 보관한다. 재실행 시 최신 포인터를 보완한다.
     uri = table.metadata_location
     saved = optional(s3.get_object, Key=pointer_key)
     if not saved or saved["Body"].read().decode().strip() != uri:
         s3.put_object(Bucket=bucket, Key=pointer_key, Body=(uri+"\n").encode())
-    print("SOURCES", len(keys), "NEW_ROWS", len(added), "INVENTORY_ROWS", table.scan().count())
+    print("SOURCES", len(keys), "WRITTEN_ROWS", len(added), "INVENTORY_ROWS", table.scan().count())
     print("SNAPSHOT", table.current_snapshot().snapshot_id)
     print("METADATA", uri)
 PY
 ```
 ```text
-SOURCES 5 NEW_ROWS 5 INVENTORY_ROWS 5
-SNAPSHOT 580112735365650081
-METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00001-fa150702-3f8c-40e3-bc6b-eac1db6b5924.metadata.json
+SOURCES 5 WRITTEN_ROWS 5 INVENTORY_ROWS 5
+SNAPSHOT 231401514288252026
+METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00002-81bef3c6-0755-419e-bbd2-88696a889284.metadata.json
 ```
 
 같은 객체 5개로 다시 실행한 결과다.
 
 ```text
-SOURCES 5 NEW_ROWS 0 INVENTORY_ROWS 5
-SNAPSHOT 580112735365650081
-METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00001-fa150702-3f8c-40e3-bc6b-eac1db6b5924.metadata.json
+SOURCES 5 WRITTEN_ROWS 0 INVENTORY_ROWS 5
+SNAPSHOT 231401514288252026
+METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00002-81bef3c6-0755-419e-bbd2-88696a889284.metadata.json
 ```
 
 <a id="inventory-mount"></a>
@@ -1929,7 +1949,7 @@ END;
 
 **사설 DNS**는 URI의 호스트 `iceberg-native-poc.s3.us-east-1.amazonaws.com`에 MinIO 사설 IP `10.0.163.202`를 응답한다. URI의 버킷 이름·경로와 TLS 호스트명은 유지된다. DB VM에서 `getent ahostsv4`로 버킷이 이 주소에만 해석되는지 확인한다. [사설 DNS 구성](#dns)
 
-같은 `IBG_POC@ORCLPDB2` 세션에서 처음 한 번 실행한다. [DBA의 DATA_PUMP_DIR 설정](#datapump)에서 부여한 디렉터리 권한을 사용한다.
+신규 환경에서는 같은 `IBG_POC@ORCLPDB2` 세션에서 다음 블록을 처음 한 번 실행한다. 이전 샘플로 외부 테이블을 이미 만든 경우에는 아래의 [기존 외부 테이블 경로 변경](#inventory-update-location)을 실행한다. [DBA의 DATA_PUMP_DIR 설정](#datapump)에서 부여한 디렉터리 권한을 사용한다.
 
 ```sql
 -- 목록에서 선택한 CSV의 실제 HTTPS URI를 사용해 외부 테이블을 한 번 생성한다.
@@ -1940,7 +1960,7 @@ BEGIN
   FROM v_file_inventory
   WHERE file_name = 'orders_01.csv' AND file_format = 'CSV'
     AND object_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/' || object_key
-    AND object_key = 'iceberg/incoming/file-inventory/' || file_name;
+    AND object_key = 'iceberg/incoming/file-inventory/30-orders/' || file_name;
 
   DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
     table_name      => 'XT_INVENTORY_CSV',
@@ -1951,6 +1971,16 @@ BEGIN
                                    'delimiter' VALUE ',', 'logdir' VALUE 'ICEBERG_LAB_LOG'));
 END;
 /
+```
+
+<a id="inventory-update-location"></a>
+
+#### 기존 외부 테이블 경로 변경 (이전 샘플 사용 시)
+
+구판의 `XT_INVENTORY_CSV`를 사용하는 경우 파일 목록을 갱신한 뒤 `orders_01.csv`의 새 URI를 연결한다.
+
+```sql
+ALTER TABLE XT_INVENTORY_CSV LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_01.csv');
 ```
 
 <a id="inventory-query"></a>
@@ -1984,11 +2014,11 @@ select file_name, file_format, size_bytes, uploaded_at_utc from v_file_inventory
 ```text
 FILE_NAME          FILE_FORMAT SIZE_BYTES UPLOADED_AT_UTC
 ------------------ ----------- ---------- --------------------
-orders_01.csv      CSV                 67 2026-12-11T03:48:32Z
-orders_02.csv      CSV                 53 2026-12-11T03:48:32Z
-orders_03.csv      CSV                 52 2026-12-11T03:48:32Z
-orders_04.parquet  PARQUET           1073 2026-12-11T03:48:32Z
-orders_05.parquet  PARQUET           1073 2026-12-11T03:48:32Z
+orders_01.csv      CSV                427 2026-12-11T05:13:10Z
+orders_02.csv      CSV                422 2026-12-11T05:13:10Z
+orders_03.csv      CSV                423 2026-12-11T05:13:10Z
+orders_04.parquet  PARQUET           1369 2026-12-11T05:13:10Z
+orders_05.parquet  PARQUET           1369 2026-12-11T05:13:10Z
 ```
 
 ### 파일 형식별 개수와 총 바이트
@@ -1999,8 +2029,8 @@ select file_format, count(*) as file_count, sum(size_bytes) as total_bytes from 
 ```text
 FILE_FORMAT FILE_COUNT TOTAL_BYTES
 ----------- ---------- -----------
-CSV                  3         172
-PARQUET              2        2146
+CSV                  3        1272
+PARQUET              2        2738
 ```
 
 ### 선택한 CSV의 원문
@@ -2019,6 +2049,33 @@ order_id,product,quantity
 1001,NOTEBOOK,2
 1002,PEN,5
 1003,FOLDER,3
+1012,NOTEBOOK,1
+1013,PEN,2
+1014,FOLDER,3
+1015,PENCIL,4
+1016,RULER,5
+1017,ERASER,6
+1018,CLIP,7
+1019,TAPE,8
+1020,PAPER,9
+1021,CARD,1
+1022,LABEL,2
+1023,MARKER,3
+1024,BINDER,4
+1025,NOTEBOOK,5
+1026,PEN,6
+1027,FOLDER,7
+1028,PENCIL,8
+1029,RULER,9
+1030,ERASER,1
+1031,CLIP,2
+1032,TAPE,3
+1033,PAPER,4
+1034,CARD,5
+1035,LABEL,6
+1036,MARKER,7
+1037,BINDER,8
+1038,NOTEBOOK,9
 ```
 
 ### 선택한 CSV의 주문 행
@@ -2027,11 +2084,38 @@ order_id,product,quantity
 select order_id, product, quantity from xt_inventory_csv order by order_id;
 ```
 ```text
-ORDER_ID PRODUCT        QUANTITY
+  ORDER_ID PRODUCT        QUANTITY
 ---------- ------------ ----------
       1001 NOTEBOOK              2
       1002 PEN                   5
       1003 FOLDER                3
+      1012 NOTEBOOK              1
+      1013 PEN                   2
+      1014 FOLDER                3
+      1015 PENCIL                4
+      1016 RULER                 5
+      1017 ERASER                6
+      1018 CLIP                  7
+      1019 TAPE                  8
+      1020 PAPER                 9
+      1021 CARD                  1
+      1022 LABEL                 2
+      1023 MARKER                3
+      1024 BINDER                4
+      1025 NOTEBOOK              5
+      1026 PEN                   6
+      1027 FOLDER                7
+      1028 PENCIL                8
+      1029 RULER                 9
+      1030 ERASER                1
+      1031 CLIP                  2
+      1032 TAPE                  3
+      1033 PAPER                 4
+      1034 CARD                  5
+      1035 LABEL                 6
+      1036 MARKER                7
+      1037 BINDER                8
+      1038 NOTEBOOK              9
 ```
 
 ### 선택한 CSV의 주문 건수와 수량 합계
@@ -2042,7 +2126,7 @@ select count(*) as order_count, sum(quantity) as total_quantity from xt_inventor
 ```text
 ORDER_COUNT TOTAL_QUANTITY
 ----------- --------------
-          3             10
+         30            145
 ```
 
 <a id="troubleshooting"></a>

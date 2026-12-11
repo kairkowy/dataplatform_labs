@@ -48,7 +48,7 @@
 <text x="226" y="762" class="uri" >iceberg-native-poc.s3.amazonaws.com  /  iceberg-native-poc.s3.us-east-1.amazonaws.com</text>
 <path d="M51 776 H1110" stroke="#e1e7e7"/>
 <text x="52" y="808" class="label" >Oracle → MinIO</text>
-<text x="226" y="808" class="uri" >https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/orders_01.csv</text>
+<text x="226" y="808" class="uri" >https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_01.csv</text>
 <path d="M51 822 H1110" stroke="#e1e7e7"/>
 <text x="52" y="854" class="label" >Polaris → MinIO</text>
 <text x="226" y="854" class="uri" >https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com</text>

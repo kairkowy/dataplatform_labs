@@ -10,6 +10,9 @@ BEGIN
 END;
 /
 
+-- 이전 샘플로 XT_INVENTORY_CSV를 이미 만든 경우에는 CREATE_EXTERNAL_TABLE 블록 대신 아래 LOCATION 변경문을 실행한다.
+-- ALTER TABLE XT_INVENTORY_CSV LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_01.csv');
+
 -- 목록에서 선택한 CSV의 실제 HTTPS URI를 사용해 외부 테이블을 한 번 생성한다.
 DECLARE
   csv_uri VARCHAR2(4000);
@@ -18,7 +21,7 @@ BEGIN
   FROM v_file_inventory
   WHERE file_name = 'orders_01.csv' AND file_format = 'CSV'
     AND object_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/' || object_key
-    AND object_key = 'iceberg/incoming/file-inventory/' || file_name;
+    AND object_key = 'iceberg/incoming/file-inventory/30-orders/' || file_name;
 
   DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
     table_name      => 'XT_INVENTORY_CSV',
