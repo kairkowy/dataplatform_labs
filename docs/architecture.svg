@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1016" viewBox="0 0 1160 1016" role="img" aria-labelledby="title desc">
 <title id="title">Oracle DB, DNS·Polaris, MinIO의 3대 서비스 VM</title>
-<desc id="desc">Oracle DB와 Polaris가 사설 DNS에 TCP 53으로 질의한다. Oracle은 OAuth로 Polaris의 카탈로그를 조회하고 MinIO에서 직접 SigV4 서명으로 Iceberg 파일을 읽는다. 아래에는 HTTPS URI와 실제 배치를 표시한다.</desc>
+<desc id="desc">Oracle DB와 Polaris가 사설 DNS에 TCP 53으로 질의한다. Oracle은 OAuth로 Polaris의 카탈로그를 조회하고 MinIO에서 직접 SigV4 서명으로 Iceberg 파일을 읽는다. ai-platform에서 PyIceberg가 FILE_INVENTORY를 적재하고 HTTPS로 Polaris에 커밋한다.</desc>
 <defs><marker id="dns" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#217a78"/></marker><marker id="cat" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#4668a0"/></marker><marker id="obj" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#a45c25"/></marker></defs>
 <style>text{font-family:"Malgun Gothic","Noto Sans CJK KR","Apple SD Gothic Neo",Arial,sans-serif;fill:#172d36}.title{font-size:31px;font-weight:700}.subtitle{font-size:17px;fill:#4a6066}.head{font-size:23px;font-weight:700}.body{font-size:17px}.small{font-size:15px;fill:#39525a}.edge{font-size:16px;font-weight:700}.code{font-family:Consolas,"Liberation Mono",monospace;font-size:15px;fill:#203840}.uri{font-family:Consolas,"Liberation Mono",monospace;font-size:12.5px;fill:#142f3b}.label{font-size:15px;font-weight:700;fill:#384e58}</style>
 <rect x="0" y="0" width="1160" height="1016" rx="0" fill="#f5f8f7" stroke="none" stroke-width="1.5"/>
@@ -11,7 +11,7 @@
 <text x="55" y="194" class="code" >db-26-2  ·  10.0.19.2</text>
 <text x="55" y="235" class="body" >DBMS_SHARE  ·  OAuth 갱신</text>
 <text x="55" y="268" class="body" >DBMS_CATALOG  ·  스냅샷 조회</text>
-<text x="55" y="301" class="body" >DBMS_CLOUD  ·  S3 객체 읽기</text>
+<text x="55" y="301" class="body" >DBMS_CLOUD  ·  원천 CSV 읽기</text>
 <text x="55" y="339" class="small" >Oracle Wallet  ·  내부 CA 신뢰</text>
 <rect x="690" y="98" width="449" height="308" rx="18" fill="#f1f7fb" stroke="#567494" stroke-width="2" stroke-dasharray="6 4"/>
 <rect x="702" y="107" width="425" height="115" rx="14" fill="#eaf6f3" stroke="#98c3b9" stroke-width="1.5"/>
@@ -41,20 +41,20 @@
 <text x="52" y="670" class="label" >OAuth · POST</text>
 <text x="226" y="670" class="uri" >https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens</text>
 <path d="M51 684 H1110" stroke="#e1e7e7"/>
-<text x="52" y="716" class="label" >Iceberg REST · GET</text>
-<text x="226" y="716" class="uri" >https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST</text>
+<text x="52" y="716" class="label" >Iceberg REST · GET/POST</text>
+<text x="226" y="716" class="uri" >https://polaris-443.native-iceberg.test/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/FILE_INVENTORY</text>
 <path d="M51 730 H1110" stroke="#e1e7e7"/>
 <text x="52" y="762" class="label" >버킷 탐색 · DNS</text>
 <text x="226" y="762" class="uri" >iceberg-native-poc.s3.amazonaws.com  /  iceberg-native-poc.s3.us-east-1.amazonaws.com</text>
 <path d="M51 776 H1110" stroke="#e1e7e7"/>
 <text x="52" y="808" class="label" >Oracle → MinIO</text>
-<text x="226" y="808" class="uri" >https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/&lt;file&gt;.parquet</text>
+<text x="226" y="808" class="uri" >https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/orders_01.csv</text>
 <path d="M51 822 H1110" stroke="#e1e7e7"/>
 <text x="52" y="854" class="label" >Polaris → MinIO</text>
 <text x="226" y="854" class="uri" >https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com</text>
 <path d="M51 868 H1110" stroke="#e1e7e7"/>
 <text x="52" y="900" class="label" >Iceberg 저장 위치</text>
-<text x="226" y="900" class="uri" >s3://iceberg-native-poc/iceberg/NATIVE_POC/ACCESS_TEST/</text>
+<text x="226" y="900" class="uri" >s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/</text>
 <text x="36" y="957" class="body" >서비스 VM 3대  ·  DB서버 VM / Polaris VM / Object storage VM      |      네 번째 VM은 참조용이며 조회 경로 밖에 있다.</text>
-<text x="36" y="988" class="small" >두 버킷 이름은 같은 MinIO IP로 해석된다. HTTPS 요청의 호스트명과 객체 경로는 유지된다.</text>
+<text x="36" y="988" class="small" >PyIceberg 0.12.0 (ai-platform) → MinIO에 파일 목록 적재 → Polaris REST에 스냅샷 커밋 (HTTPS 443)</text>
 </svg>

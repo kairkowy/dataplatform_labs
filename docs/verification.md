@@ -2,6 +2,17 @@
 
 현재 3대 서비스 VM 배치에서 확인한 결과를 먼저 제시한다. 이전 배치의 DNS·주소와 SQL은 해당 시점의 비교 기록이다. 새 환경은 [README 구축 순서](../README.md#prepare)를 따른다.
 
+## 원천 파일 목록과 CSV 본문 · 2026-12-11
+
+| 확인한 경로 | 실제 결과 |
+| --- | --- |
+| MinIO 원천 객체 → PyIceberg → Polaris | CSV 3개 172바이트, Parquet 2개 2,146바이트. 파일별 메타정보 5행. 같은 배치 재실행 시 추가 0행, 스냅샷 `580112735365650081` 유지 |
+| Polaris → Oracle | ORCLPDB2에 IBG_POC로 직접 접속해 `V_FILE_INVENTORY` 5행 조회. DBMS_CLOUD로 읽은 실제 파일 5개의 크기·SHA-256이 모두 목록과 일치 |
+| MinIO 원천 파일 → Oracle | `orders_01.csv`를 목록에서 선택해 `DBMS_CLOUD.GET_OBJECT`로 67바이트 CSV 본문 확인. `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`로 연결한 주문은 3건, 수량 합계 10 |
+| DB DNS와 권한 | 활성 NIC 프로파일의 사설 DNS 복원 후 Polaris는 10.0.123.24, 버킷의 두 S3 이름은 10.0.163.202. IBG_POC에 DATA_PUMP_DIR READ·WRITE를 부여한 뒤 외부 테이블 생성 성공 |
+
+[데이터 준비와 적재](../README.md#inventory-data) · [조회 SQL과 출력](../README.md#inventory-query)
+
 <a id="current"></a>
 
 ## 최종 배치 · 2026-12-10

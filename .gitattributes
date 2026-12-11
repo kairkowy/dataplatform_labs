@@ -2,3 +2,5 @@
 *.py text eol=lf
 *.sql text eol=lf
 *.example text eol=lf
+*.csv text eol=lf
+*.parquet binary

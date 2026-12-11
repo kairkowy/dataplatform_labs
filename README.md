@@ -2,19 +2,27 @@
 
 # 폐쇄망 Oracle 26ai와 MinIO Iceberg 구축 가이드
 
+**원천 파일 예제**는 [데이터 준비](#inventory-data) → [파이프라인 구성](#inventory-pipelines) → [조회](#inventory-query) 순서다. 원천 파일 5개를 MinIO에 업로드하고, 파일당 한 행을 Iceberg에 적재한다. Oracle에서 이 목록을 조회한 뒤, 선택한 CSV 안의 주문을 SQL로 읽는다.
+
+| 파이프라인 | 담당 컴포넌트 | 결과 |
+| --- | --- | --- |
+| [Iceberg 테이블 → Polaris 카탈로그 등록](#inventory-commit) | `ai-platform`의 **PyIceberg 0.12.0**이 파일 목록을 Iceberg에 적재하고 Polaris REST로 커밋 | `NATIVE_POC.FILE_INVENTORY`의 스냅샷 |
+| [Polaris 카탈로그 → Oracle 파일 목록 조회](#inventory-mount) | Oracle `DBMS_CATALOG`가 마운트한 Polaris 테이블 조회 | `V_FILE_INVENTORY`에서 파일명·크기·URI 확인 |
+| [MinIO 원천 파일 → Oracle CSV 본문 조회](#inventory-csv) | Oracle `DBMS_CLOUD`가 목록에서 얻은 URI로 MinIO 직접 읽기 | `XT_INVENTORY_CSV`에서 주문 행 조회 |
+
 <a id="prepare"></a>
 
 ### 처음 구축할 때의 실행 순서
 
-본문은 서비스별로 나뉜다. 빈 VM에서는 먼저 두 서비스의 파일을 준비하고, 인증서와 DNS가 준비된 시점에 HTTPS를 기동한다. 이후부터 ID 발급과 데이터 조회가 가능하다.
+본문은 서비스별로 나뉜다. 빈 VM에서는 먼저 두 서비스의 파일을 준비하고, 인증서와 DNS가 준비된 시점에 HTTPS를 기동한다. 이후부터 ID 발급과 데이터 조회가 가능하다. 아래 순서의 원천 파일 실습과 1-4·5-6~5-8의 기존 장비 수량 예제는 서로 다른 Iceberg 테이블을 쓴다.
 
 | 순서 | 실행할 작업 | 다음 단계로 넘어가는 기준 |
 | --- | --- | --- |
 | ① 설치 | [1-1 MinIO](#minio) → [2-1 Polaris](#polaris) | 두 바이너리와 systemd 유닛 준비 |
 | ② 통신 | [3 인증서](#tls) → [4 사설 DNS와 HTTPS 기동](#dns) | DB에서 버킷 두 이름이 모두 `10.0.163.202`, Polaris가 `10.0.123.24`로 해석되고 TLS 검증 성공 |
-| ③ 데이터 | [1-2 MinIO ID·키](#storage-keys) → [1-3 버킷·객체](#bucket) → [1-4 Iceberg 5행](#seed) | JSON 내용과 Iceberg의 `METADATA`·`PARQUET_URI` 확인 |
+| ③ 데이터 | [1-2 MinIO ID·키](#storage-keys) → [1-3 버킷](#bucket) → [데이터 준비](#inventory-data) → [Iceberg 적재와 Polaris 등록](#inventory-commit) | CSV 3개·Parquet 2개의 객체와 파일 목록 스냅샷 확인 |
 | ④ 카탈로그 인증 | [2-2 Oracle용 Polaris 키 발급](#polaris-client-secret) | 발급한 키로 테이블의 `metadata-location` 조회 |
-| ⑤ DB | [5 Oracle DB 구성과 조회](#oracle) | `IBG_POC@ORCLPDB2`의 두 뷰가 각각 5행, 수량 합계 1500 |
+| ⑤ DB | [5-1~5-5 Oracle 구성·마운트](#oracle) → [Oracle 파일 목록](#inventory-mount) → [CSV 연결](#inventory-csv) → [조회](#inventory-query) | 파일 5개, 선택한 CSV의 주문 3건·수량 10 |
 | ⑥ 운영 | [6 서비스 시작·중지·재시작](#operations) | 재시작 후 같은 뷰로 결과 재확인 |
 
 아래 Bash와 SQL*Plus 블록은 직접 복사해 실행할 수 있다. 동일 작업의 참고용 `*.sh`와 `*.sql` 파일도 [scripts](scripts/)와 [sql](sql/)에 있다.
@@ -30,7 +38,7 @@
 | DB서버 VM (`db-26-2`) · Oracle DB | `db-26-2.subnet0lab23ai.labswoko.oraclevcn.com / 10.0.19.2` | Oracle AI Database 26ai, SQL*Plus, DBMS_CLOUD, Data Studio의 DBMS_CATALOG·DBMS_SHARE, 아웃바운드 TLS Wallet |
 | Polaris VM (`aiagent`) · 사설 DNS | `dns.native-iceberg.test / 10.0.123.24` | dnsmasq와 내부 A 레코드. 외부 포워더 없음 |
 | Polaris VM · Polaris | `polaris-443.native-iceberg.test / 10.0.123.24` | Apache Polaris 1.6.0, JDK 21, TLS, 예제 데이터 작성용 Python |
-| Object storage VM (`ai-platform`) · MinIO | `ai-platform.subnet0lab23ai.labswoko.oraclevcn.com / 10.0.163.202` | MinIO 서버·mc, 버킷, S3 읽기·쓰기 정책, TLS |
+| Object storage VM (`ai-platform`) · MinIO | `ai-platform.subnet0lab23ai.labswoko.oraclevcn.com / 10.0.163.202` | MinIO 서버·mc, 버킷, S3 읽기·쓰기 정책, TLS, 파일 목록용 PyIceberg 적재기 |
 
 ![서비스 VM 3대와 참조 VM 1대. Oracle DB와 Polaris의 사설 DNS 조회, REST와 MinIO S3 요청의 프로토콜·URI](docs/architecture.svg)
 
@@ -39,6 +47,7 @@
 | DB·Polaris·MinIO 관리 클라이언트 | 사설 DNS | TCP 53. 이 가이드의 glibc는 `use-vc` 사용. UDP를 사용하는 클라이언트에는 UDP 53도 허용 |
 | DB | Polaris 사설 IP | TCP 443, OAuth 토큰과 카탈로그 조회 |
 | DB | MinIO 사설 IP | TCP 443, 버킷 탐색과 객체 읽기 |
+| Object storage VM의 PyIceberg 적재기 | Polaris 사설 IP | TCP 443, OAuth 토큰과 Iceberg REST 커밋 |
 | Polaris VM의 카탈로그 서비스·예제 작성기 | MinIO 사설 IP | TCP 443, 메타데이터와 데이터 읽기·쓰기 |
 | SQL 클라이언트 | Oracle PDB 리스너 | DB서버 VM에서 로컬 접속하는 예제. 외부 클라이언트 사용 시 그 출발지에서만 실제 DB 리스너 포트를 허용 |
 
@@ -60,7 +69,7 @@
 | 목적지 | `polaris-443.native-iceberg.test:443` → `10.0.123.24` | 글로벌·리전 버킷 FQDN → `10.0.163.202:443` |
 
 1. **토큰 발급.** Oracle은 등록된 Polaris OAuth client ID와 secret으로 `POST https://polaris-443.native-iceberg.test/api/catalog/v1/oauth/tokens`를 호출한다. 이 PoC는 `grant_type=client_credentials`, `scope=PRINCIPAL_ROLE:ALL`을 사용한다. 사용할 값은 [Oracle 전용 Polaris 키 발급과 조회](#polaris-client-secret)에서 확인한다.
-2. **카탈로그 조회.** Oracle은 발급된 access token을 Bearer 헤더에 넣고 `GET /api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST`를 호출해 현재 메타데이터 위치를 얻는다.
+2. **카탈로그 조회.** Oracle은 발급된 access token을 Bearer 헤더에 넣고 `GET /api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/FILE_INVENTORY`를 호출해 현재 메타데이터 위치를 얻는다.
 3. **파일 읽기.** Oracle은 `NATIVE_MINIO_CRED`로 서명한 요청을 버킷 호스트명으로 보낸다. 사설 DNS가 그 이름을 MinIO 사설 IP로 해석하며 JSON·Avro·Parquet는 Object storage VM에서 직접 읽는다.
 
 [Credential 생성 코드](#code-credentials) · [마운트 SQL](#code-02-mount)
@@ -73,7 +82,7 @@
 | --- | --- |
 | 세 서비스 VM | Bash, `ip`, OpenSSL, 내부 CA 공개 인증서, DNS 확인용 `bind-utils` |
 | DNS | `dnsmasq` RPM과 종속 패키지 |
-| MinIO | OS·CPU에 맞는 승인된 `minio`, `mc` 실행 파일, 쓰기 가능한 데이터 볼륨 `/data/minio` |
+| MinIO | OS·CPU에 맞는 승인된 `minio`, `mc` 실행 파일, 쓰기 가능한 데이터 볼륨 `/data/minio`, 파일 목록 적재용 Python 3.12와 오프라인 wheelhouse(PyIceberg·PyArrow·boto3·requests와 의존성) |
 | Polaris | Apache Polaris 1.6.0 binary tgz, JDK 21, Python 3.11+ 및 전이 의존성까지 받은 wheelhouse. 검증 환경의 `pyiceberg==0.12.0`, `pyarrow==26.0.1`, `requests` |
 | DB | 해당 RU의 Oracle Home·SQL*Plus·orapki, Polaris 키 발급 실습용 curl·jq (오프라인 RPM) |
 
@@ -460,7 +469,9 @@ mc cat native-poc/iceberg-native-poc/iceberg/examples/hello.json
 
 <a id="seed"></a>
 
-### 1-4. Iceberg 테이블 생성과 5행 커밋
+### 1-4. 별도 예제 · ACCESS_TEST 샘플 5행 커밋
+
+원천 파일 목록 실습은 [데이터 준비](#inventory-data)에서 시작한다. 이 절은 [5-6~5-8](#snapshot)의 장비 수량 예제용이다.
 
 **실행 위치가 `aiagent`로 바뀐다.** Iceberg 데이터는 MinIO에 저장되고 커밋은 Polaris에 등록된다. [2-1](#polaris)과 [4-3](#transport)을 마친 뒤, Polaris 서비스와 같은 사설 DNS를 사용하는 셸을 연다. 아래 HTTPS 관리 호출에는 구축 시 보관한 Polaris 관리자 ID·secret을, S3 쓰기에는 1-2의 writer ID·secret을 입력한다.
 
@@ -669,7 +680,7 @@ systemctl cat polaris-native.service
 | Oracle 전용 Bearer 토큰 | Polaris 토큰 엔드포인트가 위 두 값으로 발급 | Oracle이 `DBMS_CATALOG`의 카탈로그·테이블 조회를 인증합니다. SQL*Plus에서 직접 토큰을 입력할 필요는 없습니다. |
 | MinIO 읽기 access key ID와 secret key | 1-2에서 버킷 읽기 정책을 연결한 MinIO 계정 | `DBMS_CLOUD.CREATE_CREDENTIAL`로 `NATIVE_MINIO_CRED`에 등록합니다. Oracle이 MinIO의 객체를 읽을 때 S3 요청에 서명합니다. |
 
-**준비.** 1-4의 `native_catalog`와 `NATIVE_POC.ACCESS_TEST`가 있는 상태에서 시작합니다. DB서버 VM `db-26-2`의 **별도 Bash 터미널**에서 OS 계정 `oracle`로 진행합니다. 이 터미널의 `curl`과 `jq`를 사용합니다. 모든 API 호출은 사설 DNS와 내부 CA로 Polaris HTTPS 443에 연결합니다.
+**준비.** [Iceberg 적재](#inventory-commit)에서 `native_catalog`와 `NATIVE_POC.FILE_INVENTORY`를 만든 뒤 시작합니다. DB서버 VM `db-26-2`의 **별도 Bash 터미널**에서 OS 계정 `oracle`로 진행합니다. 이 터미널의 `curl`과 `jq`를 사용합니다. 모든 API 호출은 사설 DNS와 내부 CA로 Polaris HTTPS 443에 연결합니다.
 
 ```bash
 set -o pipefail
@@ -789,7 +800,7 @@ reader_token=$(https --user "$(jq -er '.credentials.clientId' "$key_file")" \
 ```bash
 printf 'Authorization: Bearer %s\n' "$reader_token" |
     https -H @- -H 'Polaris-Realm: POLARIS' \
-        "$polaris_url/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST" |
+        "$polaris_url/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/FILE_INVENTORY" |
     jq -er '."metadata-location"'
 unset reader_token admin_token
 ```
@@ -1174,7 +1185,7 @@ echo 'DNS 및 TLS 검증 성공'
 | 실습 계정과 로그 디렉터리 구성 | `SYS AS SYSDBA` · `ORCLPDB2` | `IBG_POC`가 패키지를 실행하고 전용 디렉터리에 로그를 쓸 수 있습니다. |
 | HTTPS 권한 구성 | `SYS AS SYSDBA` · 루트, 이어서 PDB | Polaris·MinIO 세 호스트에 대해 루트는 서비스 계정, PDB는 서비스 계정과 `IBG_POC`의 443 권한이 보입니다. |
 
-이미 구성된 검증 VM에서 조회만 할 경우 [5-5의 IBG_POC 접속과 기존 뷰 조회](#live-sql)로 이동합니다.
+이미 구성된 검증 VM에서는 [IBG_POC 접속](#inventory-mount) 후 [파일 목록과 CSV 조회](#inventory-query)로 이동합니다. 장비 수량 예제는 [기존 뷰 조회](#live-sql)에 있습니다.
 
 <a id="code-00-preflight"></a>
 
@@ -1626,7 +1637,7 @@ END;
 /
 ```
 
-마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / ACCESS_TEST`가 나오는지 확인합니다.
+마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / FILE_INVENTORY`가 나오는지 확인합니다. 이후 [파일 목록 뷰 생성](#inventory-mount)으로 이동합니다. 5-6~5-8은 별도 `ACCESS_TEST` 예제입니다.
 
 ```sql
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
@@ -1944,6 +1955,503 @@ END;
 SELECT COUNT(*) AS file_rows, SUM(quantity) AS quantity FROM xt_cloud_file;
 ```
 
+<a id="inventory-data"></a>
+
+## 데이터 준비
+
+**실행 서버**　오브젝트 스토리지 VM `ai-platform`. CSV 3개와 Parquet 2개에 주문 예제를 담는다. 각 파일에는 `order_id`, `product`, `quantity` 열이 있다. [원천 파일 5개](samples/file-inventory/)
+
+### 원천 파일 생성
+
+`ai-platform`에서 적재 프로세스가 쓸 사설 DNS를 준비한다. 새 셸에서 시작한 프로세스는 Polaris와 MinIO 이름을 `10.0.123.24`의 DNS에 질의한다.
+
+```bash
+sudo -i
+install -d -m 0755 /etc/minio
+cat > /etc/minio/file-inventory-resolv.conf <<'DNS'
+nameserver 10.0.123.24
+options use-vc timeout:2 attempts:1
+DNS
+unshare --mount --propagation private bash
+mount --bind /etc/minio/file-inventory-resolv.conf /etc/resolv.conf
+sudo -iu opc
+```
+
+```bash
+getent ahostsv4 polaris-443.native-iceberg.test
+getent ahostsv4 ai-platform.subnet0lab23ai.labswoko.oraclevcn.com
+mkdir -p /home/opc/native-iceberg-poc/file-inventory
+cd /home/opc/native-iceberg-poc/file-inventory
+```
+
+주소는 순서대로 `10.0.123.24`, `10.0.163.202`다. 신규 환경은 Python 3.12와 호환 wheel을 반입해 가상환경을 준비한다. 검증 서버에는 아래 가상환경이 있다.
+
+```bash
+python3.12 -m venv /home/opc/native-iceberg-poc/venv
+source /home/opc/native-iceberg-poc/venv/bin/activate
+python -m pip install --no-index --find-links=/srv/offline/wheels 'pyiceberg[pyarrow]==0.12.0' 'pyarrow==26.0.1' 'boto3==1.44.21' requests
+```
+
+기존 가상환경에서는 같은 작업 디렉터리에서 다음을 실행한다. CA 파일은 [내부 CA로 서명](#ca-sign)할 때 사용한 공개 인증서다.
+
+```bash
+source /home/opc/native-iceberg-poc/venv/bin/activate
+export ICEBERG_CA_FILE=/home/opc/native-iceberg-poc/certs/native-poc-ca.crt
+export REQUESTS_CA_BUNDLE="$ICEBERG_CA_FILE" AWS_CA_BUNDLE="$ICEBERG_CA_FILE" SSL_CERT_FILE="$ICEBERG_CA_FILE"
+export AWS_EC2_METADATA_DISABLED=true NO_PROXY='*' no_proxy='*'
+```
+
+```bash
+python - <<'PY'
+"""Create three CSV and two Parquet source files for the inventory lab."""
+import csv
+import io
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+source = Path("source")
+source.mkdir(exist_ok=True)
+columns = ["order_id", "product", "quantity"]
+samples = {
+    "orders_01.csv": [(1001, "NOTEBOOK", 2), (1002, "PEN", 5), (1003, "FOLDER", 3)],
+    "orders_02.csv": [(1004, "PENCIL", 4), (1005, "RULER", 1)],
+    "orders_03.csv": [(1006, "ERASER", 6), (1007, "CLIP", 8)],
+    "orders_04.parquet": [(1008, "TAPE", 2), (1009, "PAPER", 7)],
+    "orders_05.parquet": [(1010, "CARD", 3), (1011, "LABEL", 9)],
+}
+for name, rows in samples.items():
+    if name.endswith(".csv"):
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\n").writerows([columns, *rows])
+        body = out.getvalue().encode("utf-8")
+    else:
+        buf = io.BytesIO()
+        pq.write_table(pa.table(dict(zip(columns, zip(*rows)))), buf, compression="snappy")
+        body = buf.getvalue()
+    path = source / name
+    if path.exists():
+        if path.read_bytes() != body:
+            raise SystemExit(f"Existing source differs: {path}")
+    else:
+        with path.open("xb") as handle:
+            handle.write(body)
+    print(name, len(body))
+PY
+```
+```text
+orders_01.csv 67
+orders_02.csv 53
+orders_03.csv 52
+orders_04.parquet 1073
+orders_05.parquet 1073
+```
+
+### 원천 파일을 MinIO에 업로드
+
+[MinIO Writer](#minio-writer)의 키를 같은 셸에 입력한다. 아래 `put_object`는 원천 파일을 그대로 저장하고, `head_object`는 저장한 파일의 크기와 SHA-256 속성을 확인한다.
+
+```bash
+read -rp 'MinIO writer access key ID: ' AWS_ACCESS_KEY_ID
+read -rsp 'MinIO writer secret key: ' AWS_SECRET_ACCESS_KEY; echo
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+```
+
+```bash
+python - <<'PY'
+"""Upload the five source files and check their MinIO object metadata."""
+import hashlib
+import os
+from pathlib import Path
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+s3 = boto3.client(
+    "s3", endpoint_url="https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com",
+    region_name="us-east-1", verify=os.environ["ICEBERG_CA_FILE"],
+    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={}),
+)
+bucket = "iceberg-native-poc"
+for name in ("orders_01.csv", "orders_02.csv", "orders_03.csv",
+             "orders_04.parquet", "orders_05.parquet"):
+    source = Path("source") / name
+    key = "iceberg/incoming/file-inventory/" + name
+    body = source.read_bytes()
+    digest = hashlib.sha256(body).hexdigest()
+    # 기존 객체는 HEAD로 확인한다. 새 키만 조건부 업로드한다.
+    try:
+        head = s3.head_object(Bucket=bucket, Key=key)
+    except ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+            raise
+        try:
+            s3.put_object(
+                Bucket=bucket, Key=key, Body=body, IfNoneMatch="*",
+                Metadata={"sha256": digest},
+                ContentType="text/csv" if name.endswith(".csv") else "application/octet-stream",
+            )
+        except ClientError as conflict:
+            if conflict.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+                raise
+        head = s3.head_object(Bucket=bucket, Key=key)
+    if head["ContentLength"] != len(body) or head["Metadata"].get("sha256") != digest:
+        raise ValueError(f"Different content at {key}")
+    print(key, head["ContentLength"])
+PY
+```
+```text
+iceberg/incoming/file-inventory/orders_01.csv 67
+iceberg/incoming/file-inventory/orders_02.csv 53
+iceberg/incoming/file-inventory/orders_03.csv 52
+iceberg/incoming/file-inventory/orders_04.parquet 1073
+iceberg/incoming/file-inventory/orders_05.parquet 1073
+```
+
+<a id="inventory-pipelines"></a>
+
+## 파이프라인 구성
+
+<a id="inventory-commit"></a>
+
+### 1. Iceberg 테이블 → Polaris 카탈로그 등록 파이프라인
+
+**Iceberg 적재 엔진은 PyIceberg 0.12.0이며, 실행 서버는 `ai-platform`이다.** 아래 배치를 실행하면 MinIO의 원천 경로를 열거하고 객체 키에서 파일명·형식·조회 URI를 만들고 MinIO의 HEAD 응답에서 크기·업로드 시각·SHA-256 속성을 읽는다. **Iceberg의 한 행은 원천 파일 하나**다. 예를 들어 주문 3건이 든 `orders_01.csv`가 파일 목록에서 차지하는 행은 하나다.
+
+| 순서 | 실행 주체와 호출 | 기록되는 내용 |
+| --- | --- | --- |
+| ① 테이블 준비 | PyIceberg의 `create_table` 또는 `load_table` | Polaris의 `native_catalog.NATIVE_POC.FILE_INVENTORY`와 MinIO의 테이블 위치 연결 |
+| ② 데이터 쓰기 | PyIceberg의 `table.append(pa.Table.from_pylist(added, schema=schema))` | 파일별 메타정보 5행을 담은 Parquet와 Iceberg 매니페스트·메타데이터를 MinIO의 `iceberg/NATIVE_POC/FILE_INVENTORY/`에 기록 |
+| ③ 커밋 | 같은 `append` 호출이 Polaris REST API에 커밋 요청 | Polaris가 현재 메타데이터 위치를 갱신. 이후 Oracle이 새 스냅샷 조회 가능 |
+
+적재 방식은 **수동 배치**다. MinIO에 원천 파일을 올린 시점과 Polaris에서 새 파일 목록을 볼 수 있는 시점 사이에는 이 커밋 단계가 있다. 새 파일을 올린 뒤 이 단계를 다시 실행하면 새 객체 키에 해당하는 행을 추가한다. 카탈로그 쓰기에는 Polaris OAuth 자격 증명, MinIO 객체 쓰기에는 앞에서 입력한 S3 Writer 자격 증명을 사용한다. [PyIceberg 쓰기 API](https://py.iceberg.apache.org/api/)
+
+```bash
+read -rp 'Polaris catalog writer client ID: ' POLARIS_CLIENT_ID
+read -rsp 'Polaris catalog writer client secret: ' POLARIS_CLIENT_SECRET; echo
+export POLARIS_CLIENT_ID POLARIS_CLIENT_SECRET
+```
+
+검증 VM에서는 카탈로그를 생성할 수 있는 구축용 principal을 사용했다. 같은 `ai-platform` 셸에서 실행한다.
+
+```bash
+python - <<'PY'
+"""Commit MinIO source object metadata to the Iceberg REST catalog."""
+import fcntl
+import os
+import re
+from datetime import timezone
+from urllib.parse import quote
+
+import boto3
+import pyarrow as pa
+import requests
+from botocore.config import Config
+from botocore.exceptions import ClientError
+from pyiceberg.catalog import load_catalog
+
+bucket = "iceberg-native-poc"
+prefix = "iceberg/incoming/file-inventory/"
+endpoint = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
+base = "https://polaris-443.native-iceberg.test"
+ca = os.environ["ICEBERG_CA_FILE"]
+location = "s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY"
+pointer_key = "iceberg/file-inventory-control/committed-metadata.txt"
+name = ("NATIVE_POC", "FILE_INVENTORY")
+schema = pa.schema([("FILE_NAME", pa.string()), ("FILE_FORMAT", pa.string()),
+                    ("OBJECT_KEY", pa.string()), ("SIZE_BYTES", pa.int64()),
+                    ("UPLOADED_AT_UTC", pa.string()), ("OBJECT_URI", pa.string()),
+                    ("SHA256", pa.string())])
+
+def optional(get, **params):
+    try:
+        return get(Bucket=bucket, **params)
+    except ClientError as error:
+        if error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return None
+        raise
+
+def load_inventory():
+    client_id = os.environ["POLARIS_CLIENT_ID"]
+    secret = os.environ["POLARIS_CLIENT_SECRET"]
+    rest = requests.Session()
+    rest.trust_env = False
+    rest.verify = ca
+    token = rest.post(base + "/api/catalog/v1/oauth/tokens", auth=(client_id, secret),
+                      data={"grant_type":"client_credentials","scope":"PRINCIPAL_ROLE:ALL"}, timeout=15)
+    token.raise_for_status()
+    rest.headers.update({"Authorization":"Bearer " + token.json()["access_token"], "Polaris-Realm":"POLARIS"})
+    api = base + "/api/management/v1/catalogs"
+    result = rest.get(api + "/native_catalog", timeout=15)
+    if result.status_code == 404:
+        # 신규 구축 시 같은 MinIO 창고를 사용하는 카탈로그를 등록한다.
+        spec = {"name":"native_catalog","type":"INTERNAL","readOnly":False,
+                "properties":{"default-base-location":"s3://iceberg-native-poc/iceberg"},
+                "storageConfigInfo":{"storageType":"S3","allowedLocations":["s3://iceberg-native-poc"],
+                                     "endpointInternal":endpoint,"pathStyleAccess":True,"region":"us-east-1"}}
+        rest.post(api, json={"catalog":spec}, timeout=30).raise_for_status()
+    else:
+        result.raise_for_status()
+        spec = result.json()
+        spec = spec.get("catalog", spec)
+        if (spec["storageConfigInfo"].get("endpointInternal") != endpoint
+                or spec["properties"].get("default-base-location") != "s3://iceberg-native-poc/iceberg"):
+            raise RuntimeError("Unexpected native_catalog storage endpoint")
+    cat = load_catalog("lake", **{
+        "type":"rest","uri":base+"/api/catalog","warehouse":"native_catalog",
+        "credential":client_id+":"+secret,"scope":"PRINCIPAL_ROLE:ALL",
+        "oauth2-server-uri":base+"/api/catalog/v1/oauth/tokens","ssl.cabundle":ca,
+        "header.Polaris-Realm":"POLARIS","header.X-Iceberg-Access-Delegation":"",
+        "s3.endpoint":endpoint,"s3.region":"us-east-1","s3.force-virtual-addressing":"false",
+        "s3.access-key-id":os.environ["AWS_ACCESS_KEY_ID"],
+        "s3.secret-access-key":os.environ["AWS_SECRET_ACCESS_KEY"],
+        "py-io-impl":"pyiceberg.io.pyarrow.PyArrowFileIO"})
+    cat.create_namespace_if_not_exists(name[0])
+    if cat.table_exists(name):
+        table = cat.load_table(name)
+    else:
+        saved = optional(s3.get_object, Key=pointer_key)
+        if saved:
+            uri = saved["Body"].read().decode().strip()
+            if not uri.startswith(location+"/metadata/") or not uri.endswith(".metadata.json"):
+                raise ValueError("Unexpected recovery metadata URI")
+            table = cat.register_table(name, uri)
+        else:
+            files = s3.list_objects_v2(Bucket=bucket, Prefix=location.split(bucket+"/",1)[1]+"/", MaxKeys=1)
+            if files["KeyCount"]:
+                raise RuntimeError("Existing warehouse files: recover the last committed pointer first")
+            # 원천을 복사하지 않고 파일 목록용 Iceberg 테이블을 등록한다.
+            table = cat.create_table(name, schema=schema, location=location, properties={"format-version":"2"})
+    if table.location().rstrip("/") != location or table.schema().as_arrow().names != schema.names:
+        raise RuntimeError("Unexpected FILE_INVENTORY location or schema")
+    return table
+
+def read_source(key):
+    file_name = key[len(prefix):]
+    head = s3.head_object(Bucket=bucket, Key=key)
+    digest = head["Metadata"].get("sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"Missing source checksum: {key}")
+    return {
+        "FILE_NAME": file_name,
+        "FILE_FORMAT": file_name.rsplit(".", 1)[1].upper(),
+        "OBJECT_KEY": key,
+        "SIZE_BYTES": head["ContentLength"],
+        "UPLOADED_AT_UTC": head["LastModified"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "OBJECT_URI": "https://iceberg-native-poc.s3.us-east-1.amazonaws.com/" + quote(key),
+        "SHA256": digest,
+    }
+
+s3 = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", verify=ca,
+                  config=Config(signature_version="s3v4",s3={"addressing_style":"path"},proxies={}))
+with open(".file-inventory.lock","a") as lock:
+    # 이 VM의 적재를 직렬화하고 같은 객체 키는 한 번만 커밋한다.
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    # 전용 원천 경로를 열거한다. Iceberg 자체의 data/와 metadata/는 다른 경로에 있다.
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    keys = sorted(obj["Key"] for page in pages for obj in page.get("Contents", [])
+                  if re.fullmatch(r"[A-Za-z0-9_-]+\.(csv|parquet)", obj["Key"][len(prefix):]))
+    if not keys:
+        raise SystemExit("No source objects")
+    table = load_inventory()
+    prior = table.scan().to_arrow().to_pylist()
+    known = {r["OBJECT_KEY"]:r for r in prior}
+    if len(known) != len(prior):
+        raise RuntimeError("Duplicate object keys in inventory")
+    added = []
+    for key in keys:
+        row = read_source(key)
+        old = known.get(row["OBJECT_KEY"])
+        if old is None:
+            added.append(row)
+        elif old != row:
+            raise RuntimeError(f"Catalog row differs: {key}")
+    if added:
+        table.append(pa.Table.from_pylist(added, schema=schema))
+    table.refresh()
+    # 성공한 커밋의 메타데이터 위치만 보관한다. 재실행 시 최신 포인터를 보완한다.
+    uri = table.metadata_location
+    saved = optional(s3.get_object, Key=pointer_key)
+    if not saved or saved["Body"].read().decode().strip() != uri:
+        s3.put_object(Bucket=bucket, Key=pointer_key, Body=(uri+"\n").encode())
+    print("SOURCES", len(keys), "NEW_ROWS", len(added), "INVENTORY_ROWS", table.scan().count())
+    print("SNAPSHOT", table.current_snapshot().snapshot_id)
+    print("METADATA", uri)
+PY
+```
+```text
+SOURCES 5 NEW_ROWS 5 INVENTORY_ROWS 5
+SNAPSHOT 580112735365650081
+METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00001-fa150702-3f8c-40e3-bc6b-eac1db6b5924.metadata.json
+```
+
+같은 객체 5개로 다시 실행한 결과다.
+
+```text
+SOURCES 5 NEW_ROWS 0 INVENTORY_ROWS 5
+SNAPSHOT 580112735365650081
+METADATA s3://iceberg-native-poc/iceberg/NATIVE_POC/FILE_INVENTORY/metadata/00001-fa150702-3f8c-40e3-bc6b-eac1db6b5924.metadata.json
+```
+
+<a id="inventory-mount"></a>
+
+### 2. Polaris 카탈로그 → Oracle 파일 목록 조회 파이프라인
+
+**실행 서버**　DB서버 VM `db-26-2`. 먼저 [Oracle 전용 OAuth 키](#polaris-client-secret), [두 자격 증명 등록](#code-credentials), [카탈로그 마운트](#code-02-mount)를 완료한다. Oracle은 Polaris에 Bearer 토큰으로 현재 메타데이터 위치를 요청하고, MinIO에서 SigV4로 Iceberg 파일을 읽는다. 아래 SQL은 조회할 때마다 그 테이블을 읽는 뷰를 만든다.
+
+```bash
+sudo -iu oracle
+export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
+export PATH="$ORACLE_HOME/bin:$PATH"
+sqlplus -L IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
+```
+
+비밀번호는 SQL*Plus 프롬프트에 입력한다. 이미 설치한 환경에서는 [조회](#inventory-query)로 이동한다. 신규 설치 시 SQL*Plus에서 다음을 실행한다.
+
+```sql
+SHOW USER
+SHOW CON_NAME
+-- IBG_POC / ORCLPDB2에서 처음 한 번 실행한다.
+DECLARE
+  inventory_select CLOB;
+BEGIN
+  inventory_select := DBMS_CATALOG.GENERATE_TABLE_SELECT(
+    catalog_name => 'MINIO_NATIVE_ONPREM',
+    schema_name  => 'NATIVE_POC',
+    table_name   => 'FILE_INVENTORY');
+  EXECUTE IMMEDIATE 'CREATE VIEW V_FILE_INVENTORY AS ' || inventory_select;
+END;
+/
+```
+
+<a id="inventory-csv"></a>
+
+### 3. MinIO 원천 파일 → Oracle CSV 본문 조회 파이프라인
+
+**실행 서버**　DB서버 VM `db-26-2`. `V_FILE_INVENTORY`에서 선택한 CSV의 `OBJECT_URI`를 `DBMS_CLOUD.CREATE_EXTERNAL_TABLE`에 전달한다. 외부 테이블 `XT_INVENTORY_CSV`는 선택한 파일 하나를 가리킨다. SQL에서 이 테이블을 읽으면 Oracle이 MinIO에 서명한 HTTPS GET을 보내 주문 행을 반환한다. [Oracle DBMS_CLOUD](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_cloud.html)
+
+**사설 DNS**는 URI의 호스트 `iceberg-native-poc.s3.us-east-1.amazonaws.com`에 MinIO 사설 IP `10.0.163.202`를 응답한다. URI의 버킷 이름·경로와 TLS 호스트명은 유지된다. DB VM에서 `getent ahostsv4`로 버킷이 이 주소에만 해석되는지 확인한다. [사설 DNS 구성](#dns)
+
+DBA는 별도 터미널에서 OS 계정 `oracle`로 접속한다. 이 PDB에서는 `logdir`를 `ICEBERG_LAB_LOG`로 지정해도 외부 테이블 생성 시 `DATA_PUMP_DIR` 접근 권한을 검사한다. 누락 시 `ORA-06564`가 발생했다. [디렉터리 경로 확인과 생성 DDL](#datapump)
+
+```bash
+sqlplus / as sysdba
+```
+```sql
+ALTER SESSION SET CONTAINER = ORCLPDB2;
+SHOW CON_NAME
+GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO IBG_POC;
+```
+
+기존 `IBG_POC@ORCLPDB2` 세션으로 돌아와 처음 한 번 실행한다.
+
+```sql
+-- 목록에서 선택한 CSV의 실제 HTTPS URI를 사용해 외부 테이블을 한 번 생성한다.
+DECLARE
+  csv_uri VARCHAR2(4000);
+BEGIN
+  SELECT object_uri INTO csv_uri
+  FROM v_file_inventory
+  WHERE file_name = 'orders_01.csv' AND file_format = 'CSV'
+    AND object_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/' || object_key
+    AND object_key = 'iceberg/incoming/file-inventory/' || file_name;
+
+  DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
+    table_name      => 'XT_INVENTORY_CSV',
+    credential_name => 'NATIVE_MINIO_CRED',
+    file_uri_list   => csv_uri,
+    column_list     => 'ORDER_ID NUMBER, PRODUCT VARCHAR2(40), QUANTITY NUMBER',
+    format          => JSON_OBJECT('type' VALUE 'csv', 'skipheaders' VALUE 1,
+                                   'delimiter' VALUE ',', 'logdir' VALUE 'ICEBERG_LAB_LOG'));
+END;
+/
+```
+
+<a id="inventory-query"></a>
+
+## 조회
+
+**계정과 위치**　DB서버 VM `db-26-2`의 SQL*Plus, `IBG_POC@ORCLPDB2`. 파일 수는 `V_FILE_INVENTORY`에서, 주문 건수와 수량은 `XT_INVENTORY_CSV`에서 집계한다.
+
+```sql
+set tab off feedback off linesize 150 pagesize 100
+column file_name format a18
+column file_format format a11
+column uploaded_at_utc format a20
+column product format a12
+```
+
+### 파일별 메타정보
+
+```sql
+select file_name, file_format, size_bytes, uploaded_at_utc from v_file_inventory order by file_name;
+```
+```text
+FILE_NAME          FILE_FORMAT SIZE_BYTES UPLOADED_AT_UTC
+------------------ ----------- ---------- --------------------
+orders_01.csv      CSV                 67 2026-12-11T03:48:32Z
+orders_02.csv      CSV                 53 2026-12-11T03:48:32Z
+orders_03.csv      CSV                 52 2026-12-11T03:48:32Z
+orders_04.parquet  PARQUET           1073 2026-12-11T03:48:32Z
+orders_05.parquet  PARQUET           1073 2026-12-11T03:48:32Z
+```
+
+### 파일 형식별 개수와 총 바이트
+
+```sql
+select file_format, count(*) as file_count, sum(size_bytes) as total_bytes from v_file_inventory group by file_format order by file_format;
+```
+```text
+FILE_FORMAT FILE_COUNT TOTAL_BYTES
+----------- ---------- -----------
+CSV                  3         172
+PARQUET              2        2146
+```
+
+### 선택한 CSV의 원문
+
+```sql
+COLUMN csv_text FORMAT A70
+SELECT UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(
+         DBMS_CLOUD.GET_OBJECT('NATIVE_MINIO_CRED', object_uri), 2000, 1)) AS csv_text
+FROM v_file_inventory
+WHERE file_name = 'orders_01.csv' AND file_format = 'CSV';
+```
+```text
+CSV_TEXT
+----------------------------------------------------------------------
+order_id,product,quantity
+1001,NOTEBOOK,2
+1002,PEN,5
+1003,FOLDER,3
+```
+
+### 선택한 CSV의 주문 행
+
+```sql
+select order_id, product, quantity from xt_inventory_csv order by order_id;
+```
+```text
+ORDER_ID PRODUCT        QUANTITY
+---------- ------------ ----------
+      1001 NOTEBOOK              2
+      1002 PEN                   5
+      1003 FOLDER                3
+```
+
+### 선택한 CSV의 주문 건수와 수량 합계
+
+```sql
+select count(*) as order_count, sum(quantity) as total_quantity from xt_inventory_csv;
+```
+```text
+ORDER_COUNT TOTAL_QUANTITY
+----------- --------------
+          3             10
+```
+
 <a id="operations"></a>
 
 ## 6. 서비스 시작·중지·재시작
@@ -2026,7 +2534,7 @@ sudo ss -ltnp '( sport = :443 )'
 sudo systemctl restart native-polaris-catalog-restore
 ```
 
-이 복구 설정은 **이 실습의 고정된 5행 스냅샷 하나**를 대상으로 한다. 테이블을 갱신하는 환경에서는 재시작 전에 현재 커밋을 보존하도록 영속 카탈로그 또는 복구 절차를 갖춘다.
+기존 복구 유닛의 대상은 **`ACCESS_TEST`**다. 메모리 카탈로그 재시작 후 `FILE_INVENTORY`는 MinIO를 먼저 기동한 뒤 [등록 배치](#inventory-commit)를 같은 디렉터리에서 다시 실행한다. 배치는 `iceberg/file-inventory-control/committed-metadata.txt`에 보관한 마지막 커밋을 등록하고, 같은 원천 키는 건너뛴다. 이후 [Oracle 조회](#inventory-query)로 확인한다. 테이블을 갱신하는 환경에서는 재시작 전에 현재 커밋을 보존하도록 영속 카탈로그 또는 복구 절차를 갖춘다.
 
 ### Oracle 리스너와 데이터베이스 운영
 

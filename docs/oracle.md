@@ -7,6 +7,8 @@
 
 ## 5. Oracle DB 구성
 
+원천 파일 실습은 [Polaris 카탈로그를 파일 목록 뷰로 연결](../README.md#inventory-mount) → [선택한 CSV를 외부 테이블로 연결](../README.md#inventory-csv) → [SQL*Plus 조회](../README.md#inventory-query) 순서로 진행한다.
+
 **구성 서버**　DB서버 VM `db-26-2` · 공인 IP `***.***.***.***` · 내부 IP `10.0.19.2`. SQL*Plus에 접속한 뒤 각 단계의 SQL 블록을 위에서 아래로 실행합니다.
 
 | 작업 | 실행 계정과 위치 | 확인할 결과 |
@@ -15,7 +17,7 @@
 | 실습 계정과 로그 디렉터리 구성 | `SYS AS SYSDBA` · `ORCLPDB2` | `IBG_POC`가 패키지를 실행하고 전용 디렉터리에 로그를 쓸 수 있습니다. |
 | HTTPS 권한 구성 | `SYS AS SYSDBA` · 루트, 이어서 PDB | Polaris·MinIO 세 호스트에 대해 루트는 서비스 계정, PDB는 서비스 계정과 `IBG_POC`의 443 권한이 보입니다. |
 
-이미 구성된 검증 VM에서 조회만 할 경우 [5-5의 IBG_POC 접속과 기존 뷰 조회](#live-sql)로 이동합니다.
+이미 구성된 검증 VM에서는 [파일 목록과 CSV 조회](../README.md#inventory-query)를 실행합니다. [5-5의 기존 뷰 조회](#live-sql)는 장비 수량 예제입니다.
 
 <a id="code-00-preflight"></a>
 
@@ -467,7 +469,7 @@ END;
 /
 ```
 
-마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / ACCESS_TEST`가 나오는지 확인합니다.
+마운트에서 원천 파일 실습은 `NATIVE_POC / FILE_INVENTORY`, 장비 예제는 `NATIVE_POC / ACCESS_TEST`를 확인합니다.
 
 ```sql
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
