@@ -87,7 +87,7 @@ Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으�
 
 ### 1-1. 오프라인 설치와 HTTPS 서비스 준비
 
-`ai-platform`에서 `sudo -i`로 root 셸을 연다. 신규 서버에는 검증한 바이너리와 RPM을 `/srv/offline`에 반입하고 데이터 볼륨을 준비한다. 이미 MinIO가 설치된 VM은 아래 설치 명령을 건너뛰고 [기존 관리자 조회](#minio-admin)부터 진행한다.
+`ai-platform`에서 `sudo -i`로 root 셸을 연다. 신규 서버에는 검증한 바이너리와 RPM을 `/srv/offline`에 반입하고 데이터 볼륨을 준비한다. 기존 VM에서는 [MinIO 유닛 등록 여부](#minio-unit)와 [관리자 ID](#minio-admin)를 차례로 조회한다.
 
 ```bash
 dnf --disablerepo='*' install /srv/offline/rpms/minio/*.rpm
@@ -100,6 +100,55 @@ install -d -m 0750 -o minio -g minio /var/lib/minio /data/minio
 install -d -m 0750 -o root -g minio /etc/minio /etc/minio/certs
 df -h /data/minio
 ```
+
+<a id="minio-unit"></a>
+
+#### MinIO systemd 유닛 등록
+
+`ai-platform`의 root 셸에서 유닛이 이미 등록되어 있는지 확인한다.
+
+```bash
+systemctl show minio-native.service -p LoadState -p ActiveState -p FragmentPath
+```
+
+기존 유닛이 있으면 표시된 경로를 확인하고 [MinIO 관리자 계정 조회](#minio-admin)로 이동한다. **신규 VM에서 `LoadState=not-found`일 때만** 아래 유닛을 등록한다. `EnvironmentFile`은 뒤에서 준비할 관리자 설정 파일의 경로다. systemd는 서비스를 시작할 때 이 파일을 읽으므로 유닛을 먼저 등록할 수 있다. [systemd EnvironmentFile 설명](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=)
+
+`MINIO_DOMAIN`에는 Oracle이 버킷 이름을 붙여 요청하는 두 S3 도메인을 지정한다.
+
+```bash
+(
+    set -e
+    set -o noclobber
+    if [[ $(systemctl show minio-native.service -p LoadState --value) != not-found ]] || pgrep -x minio >/dev/null; then
+        echo '기존 MinIO 유닛 또는 프로세스가 있습니다. 관리자 조회로 이동하세요.'
+        exit 1
+    fi
+    cat > /etc/systemd/system/minio-native.service <<'UNIT'
+[Unit]
+Description=Native Iceberg lab minio
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=minio
+Group=minio
+WorkingDirectory=/var/lib/minio
+EnvironmentFile=/etc/minio/minio.env
+Environment=MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com
+Environment=MINIO_SITE_REGION=us-east-1
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStart=/usr/local/bin/minio server --address 10.0.163.202:443 --console-address 127.0.0.1:9001 --certs-dir /etc/minio/certs /data/minio
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
+)
+```
+
+신규 등록 직후의 기대값은 `LoadState=loaded`, `ActiveState=inactive`이며, `EnvironmentFiles`에 `/etc/minio/minio.env`가 표시된다. 다음 절에서 관리자 설정을 준비하고, TLS와 사설 DNS까지 구성한 뒤 [4-3](#transport)에서 처음 기동한다.
 
 <a id="minio-admin"></a>
 
@@ -120,9 +169,9 @@ fi
 
 | 조회 결과 | 다음 작업 |
 | --- | --- |
-| `MINIO_ROOT_USER=…`가 보인다 | 표시된 ID와 보관한 secret을 사용한다. 신규 설치 중 이미 설정 파일을 작성했다면 [유닛 등록](#minio-unit)부터 진행한다. 기동 중인 VM에서는 [1-2의 `mc admin info`](#storage-keys)로 인증을 확인한다. |
-| 파일에서 ID를 찾을 수 없지만 기존 유닛·프로세스·설정 파일 중 하나라도 있다 | `EnvironmentFiles`에 표시된 실제 경로와 기존 배포의 자격 증명 공급 위치를 확인한다. 이 실습 경로에 파일이 없다는 사실만으로는 관리자 유무를 판정할 수 없다. |
-| 신규 VM에서 `LoadState=not-found`이고 `pgrep` 출력과 설정 파일이 모두 없다 | 다음 단계에서 최초 관리자 자격 증명을 설정한다. |
+| 설정 파일에 `MINIO_ROOT_USER=…`가 보인다 | 표시된 ID와 보관한 secret을 사용한다. 기동 중인 VM에서는 [1-2의 `mc admin info`](#storage-keys)로 인증을 확인한다. |
+| **신규 VM**에서 방금 등록한 유닛이 `loaded / inactive`이고, `pgrep` 출력과 설정 파일이 모두 없다 | 아래 2단계에서 첫 기동에 사용할 관리자 자격 증명을 설정한다. |
+| 기존 배포에서 관리자 ID를 찾지 못했다 | `EnvironmentFiles`의 실제 경로와 기존 자격 증명 공급 위치를 확인한다. 중지된 기존 서비스도 `loaded / inactive`로 표시될 수 있다. |
 
 **2. 신규 설치에서 관리자 계정 생성.** 비공개 터미널에서 아래 명령으로 관리자 secret을 생성하고, 정한 관리자 ID와 함께 비밀 저장소에 보관한다. 이 예제의 ID는 영문·숫자 3자 이상이며, secret은 아래 명령이 출력하는 64자리 16진수다.
 
@@ -130,14 +179,20 @@ fi
 openssl rand -hex 32
 ```
 
-다음 블록 전체를 실행한 뒤 프롬프트에 ID와 secret을 차례로 입력한다. 설정 파일은 root만 읽고 쓸 수 있으며, 아래에서 작성할 systemd 유닛이 첫 기동 때 읽는다.
+다음 블록 전체를 실행한 뒤 프롬프트에 ID와 secret을 차례로 입력한다. 설정 파일은 root만 읽고 쓸 수 있으며, 앞에서 등록한 `minio-native.service`가 첫 기동 때 읽는다.
 
 ```bash
 (
     if [[ -e /etc/minio/minio.env || -L /etc/minio/minio.env ]] ||
-       [[ $(systemctl show minio-native.service -p LoadState --value) != not-found ]] ||
-       pgrep -x minio >/dev/null; then
-        echo '기존 설정 또는 서비스가 있습니다. 1단계에서 관리자 ID를 확인하세요.'
+       [[ $(systemctl show minio-native.service -p LoadState --value) != loaded ]] ||
+       [[ $(systemctl show minio-native.service -p ActiveState --value) != inactive ]] ||
+       [[ -d /data/minio/.minio.sys ]] || pgrep -x minio >/dev/null; then
+        echo '유닛 등록 상태와 기존 MinIO 설정·데이터를 확인하세요.'
+        exit 1
+    fi
+
+    if [[ $(systemctl show minio-native.service -p FragmentPath --value) != /etc/systemd/system/minio-native.service ]]; then
+        echo '앞에서 등록한 실습 유닛의 경로를 확인하세요.'
         exit 1
     fi
 
@@ -163,37 +218,6 @@ stat -c '%a %U' /etc/minio/minio.env
 ```
 
 신규 구축에서는 reader와 writer에도 서로 다른 ID를 정하고, `openssl rand -hex 32`를 각각 한 번씩 실행해 두 secret을 보관한다. Writer 키는 [2-1의 Polaris 서비스 설정](#polaris)에도 사용한다.
-
-<a id="minio-unit"></a>
-
-#### MinIO systemd 유닛 등록
-
-신규 서버에서 아래 유닛을 작성한다. `MINIO_DOMAIN`은 Oracle 요청 호스트의 첫 부분을 버킷 이름으로 처리한다. [4-3](#transport)에서 인증서를 확인하고 서비스를 시작한다.
-
-```bash
-cat > /etc/systemd/system/minio-native.service <<'UNIT'
-[Unit]
-Description=Native Iceberg lab minio
-After=network-online.target
-Wants=network-online.target
-[Service]
-User=minio
-Group=minio
-WorkingDirectory=/var/lib/minio
-EnvironmentFile=/etc/minio/minio.env
-Environment=MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com
-Environment=MINIO_SITE_REGION=us-east-1
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ExecStart=/usr/local/bin/minio server --address 10.0.163.202:443 --console-address 127.0.0.1:9001 --certs-dir /etc/minio/certs /data/minio
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl cat minio-native.service
-```
 
 <a id="s3-region"></a>
 
@@ -953,7 +977,7 @@ getent ahostsv4 iceberg-native-poc.s3.us-east-1.amazonaws.com
 
 ### 4-3. HTTPS 기동 및 DB에서 실제 연결 검증
 
-MinIO 인증서와 키가 준비된 `ai-platform` root 셸에서 시작한다.
+`ai-platform` root 셸에서 1-1의 관리자 설정과 3-1의 인증서·키가 준비되었는지 확인하고 MinIO를 처음 기동한다.
 
 ```bash
 test -s /etc/minio/certs/public.crt && test -s /etc/minio/certs/private.key && systemctl enable --now minio-native
