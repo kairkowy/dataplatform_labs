@@ -350,7 +350,7 @@ POLICY
 mc admin policy create native-poc iceberg-reader reader.json
 ```
 
-`mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 reader ID와 secret을 입력한다.
+`mc admin user ls native-poc` 결과에 사용할 Reader ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Reader ID와 secret을 입력해 계정을 생성한다.
 
 ```bash
 mc admin user add native-poc
@@ -404,7 +404,7 @@ POLICY
 mc admin policy create native-poc iceberg-writer writer.json
 ```
 
-`mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 writer ID와 secret을 입력한다.
+`mc admin user ls native-poc` 결과에 사용할 Writer ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Writer ID와 secret을 입력해 계정을 생성한다.
 
 ```bash
 mc admin user add native-poc
