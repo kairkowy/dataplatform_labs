@@ -1,8 +1,14 @@
-# 사설 DNS 구성과 S3 버킷 이름 검증
+# 폐쇄망 사설 DNS와 HTTPS 연결 검증
 
-사설 DNS는 Polaris VM `aiagent`(`10.0.123.24`)에서 실행한다. DB서버 VM `db-26-2`가 질의하는 두 버킷 이름은 모두 Object storage VM `ai-platform`(`10.0.163.202`)을 가리킨다. 서비스 배치와 연결 방향은 [구조도](../README.md#topology)에서 확인한다.
+[전체 구성과 실행 순서](../README.md#prepare)
 
-## Oracle이 MinIO에서 파일 하나를 읽는 경로
+<a id="dns"></a>
+
+## 4. 사설 DNS 구성
+
+**구성 서버**　DNS는 Polaris VM `aiagent`의 `10.0.123.24:53`에서 서비스한다. DB와 MinIO VM은 OS 리졸버를, 같은 VM에 있는 Polaris는 서비스 전용 리졸버를 사용한다.
+
+### Oracle이 MinIO에서 파일 하나를 읽는 경로
 
 > [!IMPORTANT]
 > **버킷의 저장 위치는 `s3://iceberg-native-poc/`이다.** 이 구성에서 `amazonaws.com`은 Oracle이 HTTPS 요청을 만들 때 사용하는 호스트명에 나타난다. 사설 DNS는 그 이름에 **Object storage VM의 사설 IP**를 응답한다.
@@ -35,106 +41,202 @@ DB서버 VM은 Polaris에서 현재 스냅샷을 조회한 뒤 MinIO에서 파�
 | MinIO 가상 호스트 (Object storage VM) | `MINIO_DOMAIN=s3.amazonaws.com,s3.us-east-1.amazonaws.com`을 설정한다. MinIO는 요청 호스트의 도메인 접미사 앞에 붙은 `iceberg-native-poc`을 버킷 이름으로 인식한다. |
 | Oracle 네트워크 ACL (DB서버 VM) | 두 버킷 FQDN과 Polaris FQDN에 대한 HTTPS 443 접근을 구성한다. 이 실습의 ACE 권한명은 `HTTP`이며 요청 URL에는 `https://`를 사용한다. |
 
-## 1. DNS 서비스 설치와 A 레코드 등록
+### 4-1. 사설 DNS 서버 설치와 레코드 확인
 
-Polaris VM `aiagent`(Oracle Linux 8)에 오프라인 RPM으로 `dnsmasq`, `bind-utils`, `nftables`를 설치한다. 구축 스크립트는 DNS 사설 주소의 53번 포트에 프로젝트 호스트들만 질의할 수 있게 nftables 규칙을 설치한다. Polaris VM에서는 Oracle Linux 8용 RPM의 공식 SHA-256과 RPM 서명을 확인한 뒤 오프라인으로 설치했다. `named`를 운영하는 조직에서는 같은 표의 이름을 내부 DNS의 정확한 레코드 또는 존으로 등록한다. [Oracle Linux 8 DNS 패키지와 체크섬](https://linux.oracle.com/errata/ELBA-2026-65916-0.html)
+`aiagent` root 셸에서 진행한다. 아래는 **신규** 구성 명령이다. 이미 운영 중인 VM에서는 `systemctl cat iceberg-dns iceberg-dns-clients`와 `cat /etc/iceberg-private-dns/dnsmasq.conf`로 설정을 확인한 후 아래 `dig` 검증으로 이동한다. 이 VM의 DNS 데몬은 `dnsmasq`다.
 
 ```bash
-ip -br -4 addr
-sudo ss -lntup '( sport = :53 )'
-sudo bash scripts/dns.sh
-sudo systemctl is-active iceberg-dns
-sudo cat /etc/iceberg-private-dns/dnsmasq.conf
-sudo nft list table inet iceberg_private_dns
-for h in "polaris-443.native-iceberg.test" "ai-platform.subnet0lab23ai.labswoko.oraclevcn.com" "iceberg-native-poc.s3.amazonaws.com" "iceberg-native-poc.s3.us-east-1.amazonaws.com"; do
-    dig @"10.0.123.24" +tcp +noall +answer "$h" A
-done
+dnf --disablerepo='*' install /srv/offline/rpms/dns/*.rpm
+ss -lntup '( sport = :53 )'
+install -d -m 0755 /etc/iceberg-private-dns
 ```
 
-Polaris VM의 사설 IP에서 53번 포트가 사용 중이면 기존 리스너가 어느 인터페이스에 바인딩했는지 먼저 확인한다. 생성되는 설정의 핵심은 아래와 같다. `no-resolv`와 `no-hosts`를 사용하고 상위 DNS를 정의하지 않는다. 스크립트는 DB와 DNS 자체의 이름도 등록한다.
+사설 IP의 53번 포트가 사용 가능하면 DNS 레코드를 작성한다. `no-resolv`와 `local=/#/`로 외부 포워딩을 차단한다.
 
-```ini
+```bash
+cat > "/etc/iceberg-private-dns/dnsmasq.conf" <<EOF
+port=53
 listen-address=10.0.123.24
 bind-interfaces
 no-resolv
 no-hosts
+no-poll
 local=/#/
+host-record=db-26-2.subnet0lab23ai.labswoko.oraclevcn.com,10.0.19.2
+host-record=dns.native-iceberg.test,10.0.123.24
+host-record=aiagent.subnet0lab23ai.labswoko.oraclevcn.com,10.0.123.24
+cname=ai-platform,ai-platform.subnet0lab23ai.labswoko.oraclevcn.com
 host-record=polaris-443.native-iceberg.test,10.0.123.24
 host-record=ai-platform.subnet0lab23ai.labswoko.oraclevcn.com,10.0.163.202
 host-record=iceberg-native-poc.s3.amazonaws.com,10.0.163.202
 host-record=iceberg-native-poc.s3.us-east-1.amazonaws.com,10.0.163.202
+EOF
+/usr/sbin/dnsmasq --test --conf-file="/etc/iceberg-private-dns/dnsmasq.conf"
 ```
 
-## 2. 운영체제와 Polaris 서비스의 DNS 리졸버 구성
-
-`db-26-2`와 `ai-platform`은 운영체제의 기본 리졸버를 `10.0.123.24`로 지정한다. `aiagent`에서는 Polaris JVM과 카탈로그 복구 유닛이 서비스 전용 `resolv.conf`로 같은 DNS를 사용한다. 작성기에도 JVM의 마운트 네임스페이스를 사용한다. [예제 데이터 작성 명령](../README.md#seed)
-
-DB서버 VM과 Object storage VM에서 다음을 실행한다. MinIO 서버의 관리 도구는 로컬 서비스의 인증서 이름을 사용한다. 다른 업무용 내부 이름도 필요한 환경에서는 전환 전에 사설 DNS에 그 이름을 준비한다.
+프로젝트 전용 nftables 테이블에서 세 VM만 허용한다. `nft list tables`로 같은 이름의 기존 테이블이 다른 서비스에 속하지 않는지 확인하고 신규 구성에서 적용한다. OS 방화벽과 VM 네트워크 규칙에도 [통신 표](../README.md#topology)의 출발지·포트가 열려 있어야 한다.
 
 ```bash
-nmcli -t -f DEVICE,CONNECTION device
-# DB·MinIO VM의 사설 NIC는 enp0s5다.
-dig @"10.0.123.24" +tcp +short "iceberg-native-poc.s3.us-east-1.amazonaws.com" A
-sudo bash scripts/resolver.sh enp0s5
+nft list tables
+cat > "/etc/iceberg-private-dns/clients.nft" <<EOF
+add table inet iceberg_private_dns
+delete table inet iceberg_private_dns
+table inet iceberg_private_dns {
+    set project_clients { type ipv4_addr; elements = { 10.0.19.2, 10.0.123.24, 10.0.163.202 }; }
+    chain input {
+        type filter hook input priority -10; policy accept;
+        ip daddr 10.0.123.24 tcp dport 53 ip saddr != @project_clients counter drop
+        ip daddr 10.0.123.24 udp dport 53 ip saddr != @project_clients counter drop
+    }
+}
+EOF
+# 서비스 시작 전에 세 프로젝트 서버만 허용하는 DNS 접근 규칙의 구문을 검사한다.
+nft -c -f "/etc/iceberg-private-dns/clients.nft"
+```
+
+DNS 기동 전에 접근 규칙이 적용되도록 두 유닛을 등록한다.
+
+```bash
+cat > /etc/systemd/system/iceberg-dns-clients.service <<'EOF'
+[Unit]
+Description=Restrict project DNS to the configured private clients
+Before=iceberg-dns.service
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/iceberg-private-dns/clients.nft
+ExecReload=/usr/sbin/nft -f /etc/iceberg-private-dns/clients.nft
+ExecStop=/usr/sbin/nft delete table inet iceberg_private_dns
+RemainAfterExit=yes
+EOF
+cat > /etc/systemd/system/iceberg-dns.service <<'EOF'
+[Unit]
+Description=Private DNS for Oracle Iceberg
+After=network-online.target iceberg-dns-clients.service
+Wants=network-online.target
+Requires=iceberg-dns-clients.service
+[Service]
+User=nobody
+Group=nobody
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --pid-file= --conf-file=/etc/iceberg-private-dns/dnsmasq.conf
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now iceberg-dns
+systemctl is-active iceberg-dns-clients iceberg-dns
+```
+
+```bash
+dig @10.0.123.24 +tcp +short polaris-443.native-iceberg.test A
+dig @10.0.123.24 +tcp +short iceberg-native-poc.s3.amazonaws.com A
+dig @10.0.123.24 +tcp +short iceberg-native-poc.s3.us-east-1.amazonaws.com A
+```
+
+기대 출력은 차례로 `10.0.123.24`, `10.0.163.202`, `10.0.163.202`다.
+
+### 4-2. DB·MinIO 리졸버와 Polaris 전용 리졸버 구성
+
+`db-26-2`와 `ai-platform`에서 각각 root 셸을 연다. 먼저 위의 세 `dig +tcp` 명령을 실행해 응답을 확인한다. 이 폐쇄망 DNS는 로컬 레코드만 응답하므로 VM에서 사용하는 다른 내부 서비스명이 있으면 전환 전에 등록한다. 아래는 검증 VM의 사설 NIC `enp0s5`와 NetworkManager 기준이다.
+
+```bash
+nmcli -f DEVICE,STATE,CONNECTION device
+nmcli -g GENERAL.CON-UUID device show enp0s5
 cat /etc/resolv.conf
-getent ahostsv4 "polaris-443.native-iceberg.test"
+NetworkManager --print-config | grep -E 'dns=|rc-manager='
 ```
 
-리졸버 설정 후 **DB서버 VM**에서 두 이름을 각각 확인한다. `dig`는 지정한 사설 DNS의 응답을, `getent`는 DB 호스트가 사용하는 기본 이름 해석 결과를 보여 준다.
+`dns=none`으로 리졸버 관리를 꺼 둔 **전용 실습 이미지에서만** 다음을 적용한다. NetworkManager가 이미 `resolv.conf`를 관리하면 다음 블록은 건너뛴다.
 
 ```bash
-for host in "iceberg-native-poc.s3.amazonaws.com" "iceberg-native-poc.s3.us-east-1.amazonaws.com"; do
-    dns_ip=$(dig @"10.0.123.24" +tcp +short "$host" A | sort -u)
-    os_ip=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
-    printf '%s  DNS=%s  OS=%s\n' "$host" "$dns_ip" "$os_ip"
-done
-```
-
-검증 환경의 기대 출력은 다음과 같다. 두 줄 모두 DNS와 OS의 값이 `10.0.163.202`와 같아야 한다.
-
-```text
-iceberg-native-poc.s3.amazonaws.com  DNS=10.0.163.202  OS=10.0.163.202
-iceberg-native-poc.s3.us-east-1.amazonaws.com  DNS=10.0.163.202  OS=10.0.163.202
-```
-
-DB의 유효 설정 예시는 다음과 같다.
-
-```conf
-nameserver 10.0.123.24
-options use-vc timeout:2 attempts:1
-```
-
-`use-vc`는 이 실습의 glibc 조회를 TCP 53으로 보낸다. 일반 UDP 클라이언트를 지원하려면 해당 출발지에서 UDP 53도 허용하고 `dig @"10.0.123.24" "iceberg-native-poc.s3.us-east-1.amazonaws.com" A`로 검증한다. DNS 포워더·OCI DNS·공용 리졸버는 이 데이터 경로에 필요하지 않다.
-
-`dig @서버`만 성공하면 운영체제의 기본 리졸버는 아직 검증되지 않은 것이다. `nmcli device show`, `NetworkManager --print-config`, `readlink -f /etc/resolv.conf`로 관리 주체를 확인한다. `dns=none`으로 설정된 **전용 실습 이미지**에서는 다음 설정을 넣고 NetworkManager 구성을 다시 읽은 뒤 같은 resolver 스크립트를 반복한다. systemd-resolved를 쓰는 기존 인프라는 해당 관리 방식에서 같은 정책을 설정한다.
-
-```ini
-# /etc/NetworkManager/conf.d/99-iceberg-dns.conf
+install -d /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/99-iceberg-dns.conf <<'CONF'
 [main]
 dns=default
 rc-manager=file
+CONF
+nmcli general reload conf
 ```
+
+`db-26-2`와 `ai-platform`의 활성 프로필에 사설 DNS를 영구 설정한다. `use-vc`는 glibc가 TCP 53으로 질의하도록 한다.
 
 ```bash
-sudo nmcli general reload conf
-sudo bash scripts/resolver.sh enp0s5
+uuid=$(nmcli -g GENERAL.CON-UUID device show enp0s5)
+nmcli connection modify "$uuid" ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes \
+    ipv4.dns 10.0.123.24 ipv4.dns-options 'use-vc,timeout:2,attempts:1'
+nmcli device reapply enp0s5
+nmcli general reload dns-rc
+cat /etc/resolv.conf
+getent ahostsv4 iceberg-native-poc.s3.us-east-1.amazonaws.com
 ```
 
-## 3. DNS 응답과 HTTPS 인증서 검증
+`resolv.conf`에서 유일한 nameserver가 `10.0.123.24`이고 options에 `use-vc`가 있는지 확인한다. `aiagent`에서는 [2-1](../README.md#polaris)에서 만든 `/etc/polaris/private-resolv.conf`가 systemd의 `BindReadOnlyPaths`를 통해 JVM에 적용된다.
 
-MinIO와 Polaris를 기동한 뒤 DB서버 VM `db-26-2`에서 실행한다.
+<a id="transport"></a>
+
+### 4-3. HTTPS 기동 및 DB에서 실제 연결 검증
+
+MinIO 인증서와 키가 준비된 `ai-platform` root 셸에서 시작한다.
 
 ```bash
-bash scripts/check-dns-tls.sh
+test -s /etc/minio/certs/public.crt && test -s /etc/minio/certs/private.key && systemctl enable --now minio-native
+systemctl is-active minio-native
+curl --noproxy '*' --fail --cacert /home/opc/native-iceberg-poc/certs/native-poc-ca.crt -sS -o /dev/null -w '%{http_code}\n' https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com/minio/health/ready
 ```
 
-이 스크립트는 네 이름 모두에 대해 DNS 서버의 TCP 응답, OS 조회 결과, 예시 설정의 기대 IP를 비교하고 같은 이름의 `/etc/hosts` 항목도 확인한다. 이어 서버마다 CA 체인과 TLS 이름을 확인한다. Polaris VM의 별도 터미널에서 아래 명령을 실행하고 DB서버 VM에서 SQL을 조회하면 DB발 DNS 요청을 확인할 수 있다. 캡처는 `Ctrl+C`로 종료한다.
+`200`을 확인한 뒤 `aiagent` root 셸에서 Polaris를 시작한다. JVM 준비 후 인증 전 REST 요청에서 `401`이 나오는지 확인한다.
+
+```bash
+systemctl enable --now polaris-native
+systemctl is-active polaris-native
+pid=$(systemctl show polaris-native -p MainPID --value)
+nsenter -t "$pid" -m -r -- cat /etc/resolv.conf
+nsenter -t "$pid" -m -r -- getent ahostsv4 ai-platform.subnet0lab23ai.labswoko.oraclevcn.com
+nsenter -t "$pid" -m -r -- curl --noproxy '*' --cacert /etc/polaris/certs/ca.crt -sS -o /dev/null -w '%{http_code}\n' https://polaris-443.native-iceberg.test/api/catalog/v1/config
+```
+
+`db-26-2`의 `oracle` 셸에서는 네 이름 모두 사설 DNS 응답, OS 해석, TLS 인증서 이름이 일치해야 한다. 아래 점검은 하나라도 틀리면 해당 이름에서 멈춘다.
+
+```bash
+(
+set -euo pipefail
+for name in "polaris-443.native-iceberg.test" "ai-platform.subnet0lab23ai.labswoko.oraclevcn.com" "iceberg-native-poc.s3.amazonaws.com" "iceberg-native-poc.s3.us-east-1.amazonaws.com"; do
+    target=10.0.163.202
+    [[ $name != "polaris-443.native-iceberg.test" ]] || target=10.0.123.24
+    # DNS 서버의 A 레코드와 이 호스트의 실제 이름 해석 결과가 모두 예상 사설 IP여야 한다.
+    dns=$(dig @"10.0.123.24" +tcp +time=2 +tries=1 +short A "$name" | sort -u)
+    os=$(getent ahostsv4 "$name" | awk '{print $1}' | sort -u)
+    printf '%-52s DNS=%s OS=%s expected=%s\n' "$name" "$dns" "$os" "$target"
+    [[ $dns == "$target" && $os == "$target" ]] || { echo 'DNS mismatch' >&2; exit 1; }
+    if awk -v n="$name" '{sub(/#.*/,""); for(i=2;i<=NF;i++) if(tolower($i)==tolower(n)) found=1} END{exit !found}' /etc/hosts; then
+        echo "$name has a static /etc/hosts mapping" >&2; exit 1
+    fi
+    # Oracle이 보내는 호스트명을 SNI로 전달하고, 그 이름과 내부 CA의 서명 체인을 함께 검사한다.
+    timeout 8 openssl s_client -connect "$name:443" -servername "$name" -verify_hostname "$name" \
+        -verify_return_error -CAfile "/home/oracle/native-iceberg-poc/certs/native-poc-ca.crt" </dev/null >/dev/null
+done
+echo 'DNS 및 TLS 검증 성공'
+)
+```
+
+신규 구축은 이제 [1-2에서 MinIO 키와 버킷을 준비](../README.md#storage-keys)하고 [1-4에서 Iceberg를 커밋](../README.md#seed)한 뒤 [2-2에서 Oracle용 카탈로그 키를 발급](../README.md#polaris-client-secret)한다.
+
+<a id="troubleshooting"></a>
+
+### 어느 단계에서 실패했는지 확인하기
+
+DNS 요청을 확인하려면 Polaris VM의 별도 터미널에서 다음 명령을 실행한 후 DB서버 VM에서 5-6의 조회를 반복한다. 확인이 끝나면 `Ctrl+C`로 캡처를 종료한다.
 
 ```bash
 sudo tcpdump -n -i any "host 10.0.19.2 and tcp port 53"
 ```
-
-## 4. 증상별 확인 순서
 
 | 증상 | 다음 확인 |
 | --- | --- |
@@ -143,5 +245,5 @@ sudo tcpdump -n -i any "host 10.0.19.2 and tcp port 53"
 | 글로벌 이름은 성공하고 리전 이름은 실패 | 리전 A 레코드·인증서 SAN·MinIO 도메인·Oracle 443 ACE를 같은 이름으로 대조 |
 | DNS·TLS 성공, MinIO가 403과 요청 ID 반환 | MinIO에 도달했다. SigV4 리전, 읽기 키, 버킷·객체 정책을 점검 |
 | DNS 설정이 맞는데 Oracle만 `ORA-24247` | 루트와 대상 PDB의 ACL, 패키지 소유자와 실제 로그인 사용자를 확인 |
-
-실제 MinIO는 DB서버 VM의 리전 버킷 호스트명으로 수신한 Parquet GET에 HTTP 200을 반환했다. 같은 시각 Polaris VM에서 내부 MinIO 이름으로 읽은 메타데이터 GET은 HTTP 206이었다. [검증 기록](verification.md#current)
+| 카탈로그 목록은 보이지만 파일 조회 실패 | [현재 스냅샷 조회](../README.md#snapshot)에서 반환한 리전 URL로 `DBMS_CLOUD.GET_OBJECT`를 확인하고 같은 시각의 MinIO 요청 호스트·상태 코드와 대조 |
+| 외부 테이블 생성에서 `ORA-06564` | [객체와 뷰](../README.md#views)의 로그 디렉터리와 권한 확인. 기본 디렉터리를 참조하는 방식은 [DATA_PUMP_DIR 설정](../README.md#datapump) 확인 |

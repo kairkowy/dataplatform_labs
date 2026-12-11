@@ -196,7 +196,10 @@ SQL*Plus에서 `IBG_POC`로 접속해 현재 마운트와 스냅샷을 조회한
 CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
 SHOW CON_NAME
 SELECT catalog_name, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
-@sql/03-read-iceberg.sql
+SELECT JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id,
+       JSON_VALUE(metadata, '$.tableDetails.metadataLocationURL') AS metadata_uri
+FROM TABLE(DBMS_CATALOG.GET_TABLES(catalog_name => 'MINIO_NATIVE_ONPREM',
+           schema_name => 'NATIVE_POC', table_name => 'ACCESS_TEST', column_flags => 8));
 ```
 
 실제 비교에서는 URL에 `:443`을 명시한 마운트가 메타데이터 조회에 성공했으나 SQL 생성에서 `ORA-20006`이 발생했다. 포트를 생략한 마운트는 루트 ACE를 구성한 뒤 메타데이터 조회에 성공해 최종 시험에 사용했다. [Oracle DBMS_CATALOG](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/dbms_catalog.html)
