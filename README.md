@@ -210,7 +210,9 @@ stat -c '%a %U' /etc/minio/minio.env
 
 #### MinIO systemd 유닛 등록
 
-신규 VM에서 관리자 설정을 마친 뒤 아래 블록을 실행한다. `EnvironmentFile`은 앞에서 작성한 `/etc/minio/minio.env`를 가리킨다. `systemctl daemon-reload`로 systemd가 유닛 정의를 다시 읽게 한다.
+##### 1. 유닛 파일 작성
+
+신규 VM에서 관리자 설정을 마친 뒤 root 셸에서 아래 파일을 작성한다. `EnvironmentFile`은 앞에서 작성한 `/etc/minio/minio.env`를 가리킨다.
 
 `MINIO_DOMAIN`에는 Oracle이 버킷 이름을 붙여 요청하는 두 S3 도메인을 지정한다.
 
@@ -242,9 +244,14 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
-    systemctl daemon-reload
-    systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
 )
+```
+
+##### 2. systemd에 유닛 등록 및 상태 확인
+
+```bash
+systemctl daemon-reload &&
+    systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
 ```
 
 신규 등록 직후의 기대값은 `LoadState=loaded`, `ActiveState=inactive`이며, `EnvironmentFiles`에 `/etc/minio/minio.env`가 표시된다. TLS와 사설 DNS를 구성한 뒤 [4-3](#transport)에서 처음 기동한다.
