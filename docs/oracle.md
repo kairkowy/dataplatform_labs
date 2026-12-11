@@ -345,13 +345,152 @@ FROM user_mounted_catalogs
 WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 ```
 
-`SHOW USER`는 `IBG_POC`, `SHOW CON_NAME`은 `ORCLPDB2`여야 합니다. 검증 VM처럼 **자격 증명 두 개와 마운트가 이미 활성화되어 있으면 [7-2](#snapshot)로 이동**합니다. 자격 증명만 준비되어 있다면 아래 [카탈로그 마운트](#code-02-mount)부터 진행합니다.
+`SHOW USER`는 `IBG_POC`, `SHOW CON_NAME`은 `ORCLPDB2`여야 합니다. 검증 VM처럼 **자격 증명 두 개와 마운트가 이미 활성화되어 있으면 [7-2](#snapshot)로 이동**합니다. 자격 증명만 준비되어 있다면 아래 [카탈로그 마운트](#code-02-mount)부터 진행합니다. 기존 DB에서 발급 절차만 연습하려면 아래 ①·②를 진행하고 새 키의 REST 조회 결과를 확인합니다.
 
 <a id="code-credentials"></a>
+<a id="polaris-client-secret"></a>
 
-#### Polaris와 MinIO 자격 증명 등록
+#### ① Oracle 전용 Polaris 키 발급
 
-신규 환경에서 `NATIVE_POLARIS_SERVICE_CRED`는 Polaris의 OAuth Bearer 토큰 발급에, `NATIVE_MINIO_CRED`는 MinIO 객체 읽기의 S3 SigV4 서명에 사용합니다. 먼저 비밀값이 화면이나 스풀 파일에 출력되지 않게 SQL*Plus를 설정합니다.
+`oracle_iceberg_reader`는 이 실습에서 **새로 만들 Polaris principal의 이름**입니다. 관리자가 이 이름으로 principal을 생성하면 Polaris가 OAuth `clientId`와 `clientSecret`을 발급합니다. 이름과 발급된 `clientId`는 서로 다른 값입니다. [Apache Polaris 1.6 Management API](https://github.com/apache/polaris/blob/apache-polaris-1.6.0/spec/polaris-management-service.yml)
+
+| 값 | 어디서 얻는가 | 어디에 사용하는가 |
+| --- | --- | --- |
+| 관리자 client ID와 secret | Polaris 구축자가 보관한 관리용 자격 증명 | 아래 발급·권한 부여 명령에서만 쓰는 관리자 Bearer 토큰을 받습니다. |
+| Oracle 전용 `clientId`와 `clientSecret` | 아래 `POST /principals`의 생성 응답 | SQL*Plus의 `polaris_id`와 `polaris_secret`에 입력합니다. `DBMS_SHARE`가 이를 `NATIVE_POLARIS_SERVICE_CRED`에 등록합니다. |
+| Oracle 전용 Bearer 토큰 | Polaris 토큰 엔드포인트가 위 두 값으로 발급 | Oracle이 `DBMS_CATALOG`의 카탈로그·테이블 조회를 인증합니다. SQL*Plus에서 직접 토큰을 입력할 필요는 없습니다. |
+| MinIO 읽기 access key ID와 secret key | 3절에서 버킷 읽기 정책을 연결한 MinIO 계정 | `DBMS_CLOUD.CREATE_CREDENTIAL`로 `NATIVE_MINIO_CRED`에 등록합니다. Oracle이 MinIO의 객체를 읽을 때 S3 요청에 서명합니다. |
+
+**준비.** 5절의 `native_catalog`와 `NATIVE_POC.ACCESS_TEST`가 있는 상태에서 시작합니다. DB서버 VM `db-26-2`의 **별도 Bash 터미널**에서 OS 계정 `oracle`로 진행합니다. 이 터미널의 `curl`과 `jq`를 사용합니다. SQL*Plus는 열어 둡니다. 모든 API 호출은 사설 DNS와 내부 CA로 Polaris HTTPS 443에 연결합니다.
+
+```bash
+set -o pipefail
+umask 077
+polaris_url=https://polaris-443.native-iceberg.test
+https() {
+    curl --fail --silent --show-error --noproxy '*' \
+        --cacert /home/oracle/native-iceberg-poc/certs/native-poc-ca.crt "$@"
+}
+```
+
+관리자 client ID를 입력합니다. **관리자 자격 증명**에는 4절에서 Polaris를 처음 구성할 때 보관한 값 또는 운영자가 제공한 발급 권한이 있는 계정을 사용합니다.
+
+```bash
+read -rp 'Polaris 관리자 client ID: ' admin_id
+```
+
+다음을 실행하면 `curl`이 관리자 secret을 숨겨 입력받습니다. 받은 관리자 토큰은 현재 셸의 `admin_token`에 보관됩니다.
+
+```bash
+admin_token=$(https --user "$admin_id" \
+    -d 'grant_type=client_credentials&scope=PRINCIPAL_ROLE%3AALL' \
+    "$polaris_url/api/catalog/v1/oauth/tokens" | jq -er '.access_token')
+```
+
+아래 함수는 관리 요청에 그 토큰과 `POLARIS` realm을 붙입니다. 이후 Bash 블록은 같은 터미널에서 순서대로 실행합니다.
+
+```bash
+manage() {
+    local method=$1 path=$2
+    shift 2
+    printf 'Authorization: Bearer %s\n' "$admin_token" |
+        https -H @- -H 'Polaris-Realm: POLARIS' -H 'Content-Type: application/json' \
+            -X "$method" "$polaris_url/api/management/v1/$path" "$@"
+}
+```
+
+**키 생성은 한 번만** 실행합니다. 생성 응답에는 secret이 포함되므로 `oracle`만 읽을 수 있는 새 디렉터리에 저장합니다. 같은 이름이 이미 있으면 기존 발급 파일을 사용하고 다음 단계에서 principal을 조회합니다.
+
+```bash
+key_dir=$(mktemp -d "$HOME/polaris-reader.XXXXXXXX") &&
+key_file="$key_dir/oracle_iceberg_reader.json" &&
+manage POST principals \
+    -d '{"principal":{"name":"oracle_iceberg_reader"},"credentialRotationRequired":false}' \
+    > "$key_file" &&
+    jq -e '(.credentials.clientId | length) > 0 and (.credentials.clientSecret | length) > 0' \
+        "$key_file" >/dev/null &&
+    printf '발급 파일: %s\n' "$key_file"
+```
+
+출력된 경로를 기록하고 키 쌍을 조직의 비밀 저장소에 보관합니다. **나중에 API로 조회할 수 있는 값은 principal 이름과 client ID입니다.** 기존 secret은 보관한 발급 응답에서 확인합니다. secret을 분실했다면 관리자가 새 자격 증명을 발급하고 Oracle에 새 값을 등록해야 합니다. [Polaris의 principal 발급 및 조회](https://polaris.apache.org/guides/rest-api/#management-api-create-a-principal-and-grant-access)
+
+#### ② 읽기 권한 연결과 발급 결과 조회
+
+같은 관리자 세션에서 방금 만든 계정을 조회합니다. `clientId`가 발급 파일의 `credentials.clientId`와 같아야 합니다. 이 GET 응답에는 `clientSecret`이 없습니다.
+
+```bash
+manage GET principals/oracle_iceberg_reader | jq '{name, clientId}'
+```
+
+`oracle_reader_role`은 계정에 붙이는 **principal role**이고, `iceberg_reader`는 `native_catalog`의 읽기 권한을 담을 **catalog role**입니다. 아래 두 역할은 처음 한 번 만듭니다. 중간부터 다시 진행할 때는 이 실습에서 이미 만든 역할을 사용합니다.
+
+```bash
+manage POST principal-roles \
+    -d '{"principalRole":{"name":"oracle_reader_role"}}'
+manage POST catalogs/native_catalog/catalog-roles \
+    -d '{"catalogRole":{"name":"iceberg_reader"}}'
+```
+
+카탈로그 설정·목록·메타데이터와 테이블을 읽을 수 있도록 `iceberg_reader`에 권한을 부여합니다. 범위는 `native_catalog` 전체입니다. 이어서 이 역할을 `oracle_reader_role`에, `oracle_reader_role`을 `oracle_iceberg_reader`에 연결합니다. MinIO의 버킷 읽기 정책은 3절에서 별도로 구성합니다.
+
+```bash
+(
+    for privilege in CATALOG_READ_PROPERTIES NAMESPACE_LIST NAMESPACE_READ_PROPERTIES \
+                     TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA; do
+        manage PUT catalogs/native_catalog/catalog-roles/iceberg_reader/grants \
+            -d "{\"grant\":{\"type\":\"catalog\",\"privilege\":\"$privilege\"}}" || exit 1
+    done
+)
+```
+
+```bash
+manage PUT principal-roles/oracle_reader_role/catalog-roles/native_catalog \
+    -d '{"catalogRole":{"name":"iceberg_reader"}}'
+manage PUT principals/oracle_iceberg_reader/principal-roles \
+    -d '{"principalRole":{"name":"oracle_reader_role"}}'
+```
+
+다음 세 조회에서 principal role, catalog role, 부여한 권한을 차례로 확인합니다.
+
+```bash
+manage GET principals/oracle_iceberg_reader/principal-roles | jq -r '.roles[].name'
+manage GET principal-roles/oracle_reader_role/catalog-roles/native_catalog | jq -r '.roles[].name'
+manage GET catalogs/native_catalog/catalog-roles/iceberg_reader/grants | jq -r '.grants[].privilege'
+```
+
+**Oracle에 전달할 두 값**을 본인만 보는 터미널에서 아래처럼 각각 확인합니다. 새 터미널이라면 `key_file`에 ①에서 기록한 발급 파일의 절대 경로를 먼저 지정합니다.
+
+```bash
+# SQL*Plus의 polaris_id에 입력할 값
+jq -er '.credentials.clientId' "$key_file"
+```
+
+```bash
+# SQL*Plus의 polaris_secret에 입력할 값
+jq -er '.credentials.clientSecret' "$key_file"
+```
+
+**새 키로 직접 검증합니다.** 아래 명령이 비밀번호를 물으면 방금 확인한 **Oracle 전용 secret**을 입력합니다. `PRINCIPAL_ROLE:ALL`은 이 principal에 연결한 역할을 활성화합니다. 이 토큰으로 테이블의 `metadata-location`이 출력되면 발급한 키와 읽기 권한이 함께 작동한 것입니다.
+
+```bash
+reader_token=$(https --user "$(jq -er '.credentials.clientId' "$key_file")" \
+    -d 'grant_type=client_credentials&scope=PRINCIPAL_ROLE%3AALL' \
+    "$polaris_url/api/catalog/v1/oauth/tokens" | jq -er '.access_token')
+```
+
+```bash
+printf 'Authorization: Bearer %s\n' "$reader_token" |
+    https -H @- -H 'Polaris-Realm: POLARIS' \
+        "$polaris_url/api/catalog/v1/native_catalog/namespaces/NATIVE_POC/tables/ACCESS_TEST" |
+    jq -er '."metadata-location"'
+unset reader_token admin_token
+```
+
+이 PoC의 Polaris 메타스토어는 `in-memory`이고 기존 부팅 복구 대상은 카탈로그와 예제 테이블입니다. 새 principal과 역할을 계속 운영하려면 이를 보존하는 영속 메타스토어 또는 복구 절차를 준비합니다. 현재 구성에서 재시작으로 principal이 사라지면 키와 역할을 다시 만들고 Oracle 자격 증명도 갱신합니다.
+
+#### ③ SQL*Plus에서 키 등록
+
+**DB서버 VM `db-26-2`의 `IBG_POC@ORCLPDB2` SQL*Plus 세션으로 돌아옵니다.** 아래 입력은 신규 Oracle Credential을 만들 때 사용합니다. 다음 PL/SQL은 이미 있는 Credential을 유지하므로 발급 실습만으로 기존 마운트의 키가 바뀌지는 않습니다.
 
 ```sql
 SET ECHO OFF
@@ -362,29 +501,15 @@ SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 ```
 
-<a id="polaris-client-secret"></a>
+아래 명령은 한 블록씩 실행하고 `SQL>`가 돌아오면 다음 값을 입력합니다.
 
-**Polaris VM `aiagent`의 별도 OS 터미널에서 확인합니다.** 이 실습에서 `polaris-native.service`는 `/etc/polaris/polaris.env`를 읽습니다. `POLARIS_BOOTSTRAP_CREDENTIALS` 값의 쉼표로 구분한 세 필드는 `realm,client_id,client_secret` 순서입니다. 신규 설치 스크립트는 `Polaris OAuth secret for principal root` 프롬프트에서 관리자가 입력한 값을 세 번째 필드에 저장합니다. 이미 설치된 `aiagent`에서는 아래 두 명령으로 **같은 항목의 ID와 secret**을 확인합니다. [Apache Polaris의 bootstrap 필드 설명](https://polaris.apache.org/blog/2026/04/04/build-a-local-open-data-lakehouse-with-k3d-apache-ozone-apache-polaris-and-trino/)
-
-```bash
-# 두 번째 필드: OAuth client ID
-sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $2}' /etc/polaris/polaris.env
-```
-
-```bash
-# 세 번째 필드: OAuth client secret. 본인만 보는 터미널에서 실행합니다.
-sudo awk -F, '$1 == "POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS" && NF == 3 {print $3}' /etc/polaris/polaris.env
-```
-
-**DB서버 VM `db-26-2`의 SQL*Plus로 돌아옵니다.** `ACCEPT polaris_id`에는 두 번째 필드, `ACCEPT polaris_secret`에는 세 번째 필드를 입력합니다. Oracle은 이 한 쌍으로 Polaris에 Bearer 토큰을 요청합니다. 아래 명령을 한 블록씩 실행하고 값을 입력한 뒤 `SQL>`가 다시 나타날 때 다음 블록을 복사합니다.
-
-1. Polaris OAuth client ID를 입력합니다.
+1. 발급 파일의 `credentials.clientId`를 입력합니다.
 
 ```sql
 ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
 ```
 
-2. 같은 Polaris OAuth 클라이언트의 secret을 입력합니다.
+2. 같은 발급 파일의 `credentials.clientSecret`을 입력합니다.
 
 ```sql
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
