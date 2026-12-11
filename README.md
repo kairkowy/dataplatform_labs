@@ -91,9 +91,10 @@ Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으�
 
 #### MinIO 서비스 실행 상태 확인
 
-`ai-platform`에서 `sudo -i`로 root 셸을 열고 먼저 아래 명령을 실행한다. 첫 줄은 현재 실행 상태를, 두 번째 줄은 유닛 등록 상태와 설정 파일 경로를 보여 준다.
+`ai-platform`에서 root 셸을 열고 MinIO 실행 상태와 유닛 설정 경로를 확인한다. 이미 root로 접속했다면 `systemctl is-active`부터 실행한다.
 
 ```bash
+sudo -i
 systemctl is-active minio-native.service
 systemctl show minio-native.service -p LoadState -p ActiveState -p FragmentPath -p EnvironmentFiles
 pgrep -x minio
@@ -111,11 +112,29 @@ pgrep -x minio
 신규 서버에 검증한 바이너리와 RPM을 `/srv/offline`으로 반입하고 데이터 볼륨을 준비한다.
 
 ```bash
+# 외부 패키지 저장소를 끄고 반입한 로컬 RPM을 설치한다.
 dnf --disablerepo='*' install /srv/offline/rpms/minio/*.rpm
 install -m 0755 /srv/offline/minio /usr/local/bin/minio
 install -m 0755 /srv/offline/mc /usr/local/bin/mc
 minio --version
 mc --version
+```
+
+검증 VM `ai-platform`에서 확인한 두 명령의 실행 결과다 (2026-12-11).
+
+```text
+minio version RELEASE.2025-09-07T16-13-09Z (commit-id=07c3a429bfed433e49018cb0f78a52145d4bedeb)
+Runtime: go1.24.6 linux/amd64
+License: GNU AGPLv3 - https://www.gnu.org/licenses/agpl-3.0.html
+Copyright: 2015-2025 MinIO, Inc.
+mc version RELEASE.2025-08-13T08-35-41Z (commit-id=7394ce0dd2a80935aded936b09fa12cbb3cb8096)
+Runtime: go1.24.6 linux/amd64
+Copyright (c) 2015-2025 MinIO, Inc.
+License GNU AGPLv3 <https://www.gnu.org/licenses/agpl-3.0.html>
+```
+
+```bash
+# MinIO 서비스를 실행할 OS 계정 minio를 확인하고, 없으면 대화형 로그인이 차단된 시스템 계정으로 만든다.
 getent passwd minio || useradd --system --user-group --home-dir /var/lib/minio --shell /sbin/nologin minio
 install -d -m 0750 -o minio -g minio /var/lib/minio /data/minio
 install -d -m 0750 -o root -g minio /etc/minio /etc/minio/certs
