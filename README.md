@@ -87,7 +87,28 @@ Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으�
 
 ### 1-1. 오프라인 설치와 HTTPS 서비스 준비
 
-`ai-platform`에서 `sudo -i`로 root 셸을 연다. 신규 서버에는 검증한 바이너리와 RPM을 `/srv/offline`에 반입하고 데이터 볼륨을 준비한다. 기존 VM에서는 [MinIO 유닛 등록 여부](#minio-unit)와 [관리자 ID](#minio-admin)를 차례로 조회한다.
+<a id="minio-status"></a>
+
+#### MinIO 서비스 실행 상태 확인
+
+`ai-platform`에서 `sudo -i`로 root 셸을 열고 먼저 아래 명령을 실행한다. 첫 줄은 현재 실행 상태를, 두 번째 줄은 유닛 등록 상태와 설정 파일 경로를 보여 준다.
+
+```bash
+systemctl is-active minio-native.service
+systemctl show minio-native.service -p LoadState -p ActiveState -p FragmentPath -p EnvironmentFiles
+pgrep -x minio
+```
+
+| 확인한 상태 | 다음 작업 |
+| --- | --- |
+| `active` | MinIO가 실행 중이다. [기존 관리자 ID 조회](#minio-admin)로 이동한다. HTTPS 요청을 받을 준비가 됐는지는 [4-3의 준비 상태 조회](#minio-ready)에서 `200` 응답으로 확인한다. |
+| `LoadState=loaded`이고 `inactive` 또는 `failed` | 유닛이 등록되어 있다. `systemctl status minio-native.service --no-pager`로 상태를 확인한다. 첫 기동은 TLS와 사설 DNS 준비 후 [4-3](#transport), 기존 서비스의 기동·재시작은 [6절](#operations)을 따른다. |
+| `LoadState=not-found`인데 `pgrep`에 PID가 보인다 | 다른 방식으로 실행 중인 MinIO가 있다. 기존 서비스의 구성과 관리자 정보를 확인한다. |
+| 신규 VM에서 `LoadState=not-found`이고 `pgrep` 출력이 없다 | 아래 설치부터 진행한다. |
+
+#### MinIO 바이너리와 데이터 디렉터리 준비
+
+신규 서버에 검증한 바이너리와 RPM을 `/srv/offline`으로 반입하고 데이터 볼륨을 준비한다.
 
 ```bash
 dnf --disablerepo='*' install /srv/offline/rpms/minio/*.rpm
@@ -101,17 +122,76 @@ install -d -m 0750 -o root -g minio /etc/minio /etc/minio/certs
 df -h /data/minio
 ```
 
+<a id="minio-admin"></a>
+
+#### MinIO 관리자 계정 생성, 조회
+
+##### 기존 관리자 ID 조회
+
+`ai-platform`의 root 셸에서 설정 파일에서 관리자 ID를 확인한다. 여기서 조회하는 계정은 MinIO가 기동할 때 `MINIO_ROOT_USER`와 `MINIO_ROOT_PASSWORD`로 설정하는 root 관리자다. Reader와 writer 같은 IAM 사용자는 [1-2](#storage-keys)에서 별도로 등록한다. [MinIO 관리자 자격 증명 설정](https://github.com/minio/minio/blob/master/docs/config/README.md#credentials)
+
+```bash
+if [[ -f /etc/minio/minio.env ]]; then
+    # 관리자 ID만 표시한다.
+    grep '^MINIO_ROOT_USER=.' /etc/minio/minio.env || echo '이 파일에서 관리자 ID를 찾지 못했습니다.'
+else
+    echo '/etc/minio/minio.env 파일이 없습니다.'
+fi
+```
+
+| 조회 결과 | 다음 작업 |
+| --- | --- |
+| 설정 파일에 `MINIO_ROOT_USER=…`가 보인다 | 표시된 ID와 보관한 secret을 사용한다. 기동 중인 VM에서는 [1-2의 `mc admin info`](#storage-keys)로 인증을 확인한다. 신규 설치 중 설정 파일을 이미 작성했다면 [유닛 등록](#minio-unit)으로 이동한다. |
+| **신규 VM**에서 `LoadState=not-found`이고, MinIO 프로세스와 기존 설정 파일이 모두 없다 | 아래 **신규 설치 시 관리자 계정 생성** 절에서 첫 기동에 사용할 자격 증명을 설정한다. |
+| 기존 배포에서 관리자 ID를 찾지 못했다 | `EnvironmentFiles`의 실제 경로와 기존 자격 증명 공급 위치를 확인한다. |
+
+##### 신규 설치 시 관리자 계정 생성
+
+비공개 터미널에서 아래 명령으로 관리자 secret을 생성하고, 정한 관리자 ID와 함께 비밀 저장소에 보관한다. 이 예제의 ID는 영문·숫자 3자 이상이며, secret은 아래 명령이 출력하는 64자리 16진수다.
+
+```bash
+openssl rand -hex 32
+```
+
+다음 블록 전체를 실행한 뒤 프롬프트에 ID와 secret을 차례로 입력한다. 설정 파일은 root만 읽고 쓸 수 있으며, 다음 절에서 등록할 `minio-native.service`가 첫 기동 때 읽는다.
+
+```bash
+(
+    if [[ -e /etc/minio/minio.env || -L /etc/minio/minio.env ]] ||
+       [[ $(systemctl show minio-native.service -p LoadState --value) != not-found ]] ||
+       [[ -d /data/minio/.minio.sys ]] || pgrep -x minio >/dev/null; then
+        echo '기존 MinIO 설정·유닛·데이터·프로세스를 먼저 확인하세요.'
+        exit 1
+    fi
+
+    read -rp '신규 MinIO 관리자 ID: ' admin_id
+    read -rsp '보관한 관리자 secret: ' admin_secret
+    echo
+    if [[ ! $admin_id =~ ^[a-zA-Z0-9]{3,}$ || ! $admin_secret =~ ^[a-fA-F0-9]{64}$ ]]; then
+        echo 'ID와 secret의 입력 형식을 확인하세요.'
+        exit 1
+    fi
+
+    umask 077
+    set -o noclobber
+    printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$admin_id" "$admin_secret" > /etc/minio/minio.env
+)
+```
+
+저장된 관리자 ID와 파일 권한을 확인한다. 두 번째 명령의 기대값은 `600 root`다.
+
+```bash
+grep '^MINIO_ROOT_USER=' /etc/minio/minio.env
+stat -c '%a %U' /etc/minio/minio.env
+```
+
+신규 구축에서는 reader와 writer에도 서로 다른 ID를 정하고, `openssl rand -hex 32`를 각각 한 번씩 실행해 두 secret을 보관한다. Writer 키는 [2-1의 Polaris 서비스 설정](#polaris)에도 사용한다.
+
 <a id="minio-unit"></a>
 
 #### MinIO systemd 유닛 등록
 
-`ai-platform`의 root 셸에서 유닛이 이미 등록되어 있는지 확인한다.
-
-```bash
-systemctl show minio-native.service -p LoadState -p ActiveState -p FragmentPath
-```
-
-기존 유닛이 있으면 표시된 경로를 확인하고 [MinIO 관리자 계정 조회](#minio-admin)로 이동한다. **신규 VM에서 `LoadState=not-found`일 때만** 아래 유닛을 등록한다. `EnvironmentFile`은 뒤에서 준비할 관리자 설정 파일의 경로다. systemd는 서비스를 시작할 때 이 파일을 읽으므로 유닛을 먼저 등록할 수 있다. [systemd EnvironmentFile 설명](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=)
+신규 VM에서 관리자 설정을 마친 뒤 아래 블록을 실행한다. `EnvironmentFile`은 앞에서 작성한 `/etc/minio/minio.env`를 가리킨다. `systemctl daemon-reload`로 systemd가 유닛 정의를 다시 읽게 한다.
 
 `MINIO_DOMAIN`에는 Oracle이 버킷 이름을 붙여 요청하는 두 S3 도메인을 지정한다.
 
@@ -148,76 +228,7 @@ UNIT
 )
 ```
 
-신규 등록 직후의 기대값은 `LoadState=loaded`, `ActiveState=inactive`이며, `EnvironmentFiles`에 `/etc/minio/minio.env`가 표시된다. 다음 절에서 관리자 설정을 준비하고, TLS와 사설 DNS까지 구성한 뒤 [4-3](#transport)에서 처음 기동한다.
-
-<a id="minio-admin"></a>
-
-#### MinIO 관리자 계정 생성, 조회
-
-**1. 기존 관리자 ID 조회.** `ai-platform`의 root 셸에서 서비스와 설정 파일을 먼저 확인한다. 여기서 조회하는 계정은 MinIO가 기동할 때 `MINIO_ROOT_USER`와 `MINIO_ROOT_PASSWORD`로 설정하는 root 관리자다. Reader와 writer 같은 IAM 사용자는 [1-2](#storage-keys)에서 별도로 등록한다. [MinIO 관리자 자격 증명 설정](https://github.com/minio/minio/blob/master/docs/config/README.md#credentials)
-
-```bash
-systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
-pgrep -x minio
-if [[ -f /etc/minio/minio.env ]]; then
-    # 관리자 ID만 표시한다.
-    grep '^MINIO_ROOT_USER=.' /etc/minio/minio.env || echo '이 파일에서 관리자 ID를 찾지 못했습니다.'
-else
-    echo '/etc/minio/minio.env 파일이 없습니다.'
-fi
-```
-
-| 조회 결과 | 다음 작업 |
-| --- | --- |
-| 설정 파일에 `MINIO_ROOT_USER=…`가 보인다 | 표시된 ID와 보관한 secret을 사용한다. 기동 중인 VM에서는 [1-2의 `mc admin info`](#storage-keys)로 인증을 확인한다. |
-| **신규 VM**에서 방금 등록한 유닛이 `loaded / inactive`이고, `pgrep` 출력과 설정 파일이 모두 없다 | 아래 2단계에서 첫 기동에 사용할 관리자 자격 증명을 설정한다. |
-| 기존 배포에서 관리자 ID를 찾지 못했다 | `EnvironmentFiles`의 실제 경로와 기존 자격 증명 공급 위치를 확인한다. 중지된 기존 서비스도 `loaded / inactive`로 표시될 수 있다. |
-
-**2. 신규 설치에서 관리자 계정 생성.** 비공개 터미널에서 아래 명령으로 관리자 secret을 생성하고, 정한 관리자 ID와 함께 비밀 저장소에 보관한다. 이 예제의 ID는 영문·숫자 3자 이상이며, secret은 아래 명령이 출력하는 64자리 16진수다.
-
-```bash
-openssl rand -hex 32
-```
-
-다음 블록 전체를 실행한 뒤 프롬프트에 ID와 secret을 차례로 입력한다. 설정 파일은 root만 읽고 쓸 수 있으며, 앞에서 등록한 `minio-native.service`가 첫 기동 때 읽는다.
-
-```bash
-(
-    if [[ -e /etc/minio/minio.env || -L /etc/minio/minio.env ]] ||
-       [[ $(systemctl show minio-native.service -p LoadState --value) != loaded ]] ||
-       [[ $(systemctl show minio-native.service -p ActiveState --value) != inactive ]] ||
-       [[ -d /data/minio/.minio.sys ]] || pgrep -x minio >/dev/null; then
-        echo '유닛 등록 상태와 기존 MinIO 설정·데이터를 확인하세요.'
-        exit 1
-    fi
-
-    if [[ $(systemctl show minio-native.service -p FragmentPath --value) != /etc/systemd/system/minio-native.service ]]; then
-        echo '앞에서 등록한 실습 유닛의 경로를 확인하세요.'
-        exit 1
-    fi
-
-    read -rp '신규 MinIO 관리자 ID: ' admin_id
-    read -rsp '보관한 관리자 secret: ' admin_secret
-    echo
-    if [[ ! $admin_id =~ ^[a-zA-Z0-9]{3,}$ || ! $admin_secret =~ ^[a-fA-F0-9]{64}$ ]]; then
-        echo 'ID와 secret의 입력 형식을 확인하세요.'
-        exit 1
-    fi
-
-    umask 077
-    set -o noclobber
-    printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$admin_id" "$admin_secret" > /etc/minio/minio.env
-)
-```
-
-저장된 관리자 ID와 파일 권한을 확인한다. 두 번째 명령의 기대값은 `600 root`다.
-
-```bash
-grep '^MINIO_ROOT_USER=' /etc/minio/minio.env
-stat -c '%a %U' /etc/minio/minio.env
-```
-
-신규 구축에서는 reader와 writer에도 서로 다른 ID를 정하고, `openssl rand -hex 32`를 각각 한 번씩 실행해 두 secret을 보관한다. Writer 키는 [2-1의 Polaris 서비스 설정](#polaris)에도 사용한다.
+신규 등록 직후의 기대값은 `LoadState=loaded`, `ActiveState=inactive`이며, `EnvironmentFiles`에 `/etc/minio/minio.env`가 표시된다. TLS와 사설 DNS를 구성한 뒤 [4-3](#transport)에서 처음 기동한다.
 
 <a id="s3-region"></a>
 
@@ -982,6 +993,13 @@ getent ahostsv4 iceberg-native-poc.s3.us-east-1.amazonaws.com
 ```bash
 test -s /etc/minio/certs/public.crt && test -s /etc/minio/certs/private.key && systemctl enable --now minio-native
 systemctl is-active minio-native
+```
+
+<a id="minio-ready"></a>
+
+기동 중인 MinIO의 HTTPS 준비 상태만 확인할 때는 `ai-platform`의 root 셸에서 아래 조회를 실행한다.
+
+```bash
 curl --noproxy '*' --fail --cacert /home/opc/native-iceberg-poc/certs/native-poc-ca.crt -sS -o /dev/null -w '%{http_code}\n' https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com/minio/health/ready
 ```
 
