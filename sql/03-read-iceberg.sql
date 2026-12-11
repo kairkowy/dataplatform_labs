@@ -1,8 +1,13 @@
--- IBG_POC / ORCLPDB2. 먼저 Polaris가 가리키는 현재 스냅샷을 확인한다.
+-- IBG_POC / ORCLPDB2에서 ACCESS_TEST의 행과 스냅샷을 조회한다.
 SHOW CON_NAME
 SET LINESIZE 200 PAGESIZE 100
+-- ACCESS_TEST를 등록한 뒤 현재 스냅샷의 장비 데이터를 직접 읽는다.
 COLUMN item_name FORMAT A20
 COLUMN status FORMAT A8
+SELECT *
+FROM NATIVE_POC.ACCESS_TEST@MINIO_NATIVE_ONPREM
+ORDER BY id;
+
 COLUMN snapshot_id FORMAT A22
 COLUMN metadata_uri FORMAT A155
 SELECT JSON_VALUE(metadata, '$.tableDetails.metadataDetails.metadata."current-snapshot-id"') AS snapshot_id,

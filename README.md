@@ -2029,7 +2029,7 @@ END;
 /
 ```
 
-마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / FILE_INVENTORY`가 나오는지 확인합니다. 이어서 같은 세션에서 파일 목록 뷰를 생성합니다.
+마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / FILE_INVENTORY`가 나오는지 확인합니다. 이어서 같은 세션에서 테이블을 직접 조회합니다.
 
 ```sql
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
@@ -2054,6 +2054,59 @@ ACCESS_TEST
 NATIVE_POC
 FILE_INVENTORY
 ```
+
+<a id="catalog-direct-select"></a>
+
+#### REST 카탈로그 직접 조회 · SELECT * FROM 테이블@카탈로그
+
+`IBG_POC@ORCLPDB2`의 SQL*Plus에서 마운트 직후 실행한다. `NATIVE_POC`는 Polaris 네임스페이스, `MINIO_NATIVE_ONPREM`은 Oracle에 마운트한 카탈로그 이름이다. 이 시점부터 로컬 뷰를 만들기 전에도 테이블을 직접 조회할 수 있다. [Oracle 26ai의 마운트된 카탈로그 조회 구문](https://docs.oracle.com/en/database/oracle/oracle-database/26/lkhse/Query-a-Mounted-Catalog-Table.html)
+
+**카탈로그 테이블 목록**
+
+```sql
+SET LINESIZE 120 PAGESIZE 100 TAB OFF FEEDBACK OFF
+COLUMN owner FORMAT A14
+COLUMN table_name FORMAT A18
+SELECT owner, table_name
+FROM all_tables@MINIO_NATIVE_ONPREM
+WHERE owner = 'NATIVE_POC'
+ORDER BY table_name;
+```
+```text
+OWNER          TABLE_NAME
+-------------- ------------------
+NATIVE_POC     ACCESS_TEST
+NATIVE_POC     FILE_INVENTORY
+```
+
+검증 VM에는 추가 실습용 `ACCESS_TEST`도 등록되어 있다. 원천 파일 실습에서 생성한 테이블은 `FILE_INVENTORY`다.
+
+**FILE_INVENTORY의 전체 열과 파일 5개 조회**
+
+```sql
+SET LINESIZE 360 PAGESIZE 100 TAB OFF FEEDBACK OFF
+COLUMN file_name FORMAT A17
+COLUMN file_format FORMAT A11
+COLUMN object_key FORMAT A60
+COLUMN size_bytes FORMAT 9999999999
+COLUMN uploaded_at_utc FORMAT A20
+COLUMN object_uri FORMAT A115
+COLUMN sha256 FORMAT A64
+SELECT *
+FROM NATIVE_POC.FILE_INVENTORY@MINIO_NATIVE_ONPREM
+ORDER BY file_name;
+```
+```text
+FILE_NAME         FILE_FORMAT OBJECT_KEY                                                    SIZE_BYTES UPLOADED_AT_UTC      OBJECT_URI                                                                                                          SHA256
+----------------- ----------- ------------------------------------------------------------ ----------- -------------------- ------------------------------------------------------------------------------------------------------------------- ----------------------------------------------------------------
+orders_01.csv     CSV         iceberg/incoming/file-inventory/30-orders/orders_01.csv              427 2026-12-11T05:13:10Z https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_01.csv       6f39a71cf765dbbada93e076ddce807942472a3113bc8b4a3a1b52c63692e028
+orders_02.csv     CSV         iceberg/incoming/file-inventory/30-orders/orders_02.csv              422 2026-12-11T05:13:10Z https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_02.csv       7a98e1920cc6c3b105f041a80971af78b9f0a1b13d85be9210ddd57e2d1d4b1d
+orders_03.csv     CSV         iceberg/incoming/file-inventory/30-orders/orders_03.csv              423 2026-12-11T05:13:10Z https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_03.csv       fcf3a426c34bdb966bdb0f763e62a00c6d3ae8d9453cd515f622b62690b6ae46
+orders_04.parquet PARQUET     iceberg/incoming/file-inventory/30-orders/orders_04.parquet         1369 2026-12-11T05:13:10Z https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_04.parquet   5b11b31fddcf0a63dd61809994dc438324c71a56550b2a6f562bf44df9758927
+orders_05.parquet PARQUET     iceberg/incoming/file-inventory/30-orders/orders_05.parquet         1369 2026-12-11T05:13:10Z https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/incoming/file-inventory/30-orders/orders_05.parquet   f42584f1ea7668299653b5e0bf224502c8fe3bffb675ff06b9d5ee16e69f1ed9
+```
+
+이 마운트에서는 `FILE_INVENTORY@MINIO_NATIVE_ONPREM`으로 스키마를 생략하면 `ORA-00942`가 발생한다. 위와 같이 `NATIVE_POC.FILE_INVENTORY@MINIO_NATIVE_ONPREM`을 사용한다.
 
 <a id="inventory-view"></a>
 
@@ -2125,7 +2178,7 @@ ALTER TABLE XT_INVENTORY_CSV LOCATION ('https://iceberg-native-poc.s3.us-east-1.
 
 **계정과 위치**　DB서버 VM `db-26-2`의 SQL*Plus, `IBG_POC@ORCLPDB2`. 파일 수는 `V_FILE_INVENTORY`에서, 주문 건수와 수량은 `XT_INVENTORY_CSV`에서 집계한다.
 
-CSV 외부 테이블을 만들었으면 현재 SQL*Plus 세션을 사용한다. 이미 구성된 VM에서 조회만 실행할 때는 다음과 같이 접속해 비밀번호를 입력한다.
+파일 목록을 마운트 이름으로 조회할 때는 [REST 카탈로그 직접 조회](#catalog-direct-select)를 실행한다. CSV 외부 테이블을 만들었으면 현재 SQL*Plus 세션을 사용한다. 이미 구성된 VM에서 조회만 실행할 때는 다음과 같이 접속해 비밀번호를 입력한다.
 
 ```bash
 sudo -iu oracle
@@ -2419,7 +2472,29 @@ PY
 
 ### A-2. 현재 Iceberg 스냅샷과 실제 데이터 조회
 
-DB서버 VM에서 [SQL*Plus로 IBG_POC에 접속](#live-sql)해 먼저 Polaris가 반환하는 현재 스냅샷 ID와 메타데이터 URI를 확인합니다.
+DB서버 VM에서 `IBG_POC@ORCLPDB2`로 접속한 뒤 실행한다.
+
+**ACCESS_TEST의 장비 데이터 직접 조회**
+
+```sql
+SET LINESIZE 120 PAGESIZE 100 TAB OFF FEEDBACK OFF
+COLUMN item_name FORMAT A20
+COLUMN status FORMAT A8
+SELECT *
+FROM NATIVE_POC.ACCESS_TEST@MINIO_NATIVE_ONPREM
+ORDER BY id;
+```
+```text
+        ID ITEM_NAME              QUANTITY STATUS
+---------- -------------------- ---------- --------
+         1 ENGINE                      100 PASS
+         2 SENSOR                      200 PASS
+         3 RADAR                       300 FAIL
+         4 ANTENNA                     400 PASS
+         5 CONTROL_UNIT                500 FAIL
+```
+
+이어서 Polaris가 반환하는 현재 스냅샷 ID와 메타데이터 URI를 확인합니다.
 
 ```sql
 SET LINESIZE 200 PAGESIZE 100
