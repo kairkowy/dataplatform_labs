@@ -269,7 +269,9 @@ MinIO의 `MINIO_SITE_REGION`에는 `seoul-dc1` 같은 고객 정의 리전명을
 
 ### 1-2. MinIO 읽기·쓰기 ID와 키 등록 및 조회
 
-[4-3](#transport)의 HTTPS 확인 후 `ai-platform`의 root 셸에서 진행한다. 먼저 `mc`가 내부 CA를 신뢰하도록 설정하고 관리자 별칭을 등록한다. `mc alias set`이 묻는 access key와 secret key에 앞에서 [조회하거나 새로 설정한 관리자 ID](#minio-admin)와 비밀 저장소에 보관한 관리자 secret을 입력한다.
+#### 공통 준비
+
+[4-3](#transport)의 HTTPS 확인 후 `ai-platform`의 root 셸에서 진행한다. 먼저 `mc`가 내부 CA를 신뢰하도록 설정하고 관리자 별칭을 등록한다. `mc alias set`이 묻는 access key와 secret key에 앞에서 [조회하거나 새로 설정한 관리자 ID](#minio-admin)와 비밀 저장소에 보관한 관리자 secret을 입력한다. [MinIO 사용자 생성 CLI](https://github.com/minio/mc/blob/master/cmd/admin-user-add.go)
 
 ```bash
 export MC_CONFIG_DIR=/root/.mc-iceberg-lab
@@ -283,37 +285,59 @@ mc admin info native-poc
 mc admin user ls native-poc
 ```
 
-`iceberg-reader`는 버킷 목록과 `iceberg/` 아래 읽기를 허용한다. `iceberg-writer`는 같은 경로의 객체 쓰기도 허용한다. 최초 설치에서 아래 두 정책을 등록한다.
-
 ```bash
 install -d -m 0700 /root/.mc-iceberg-lab/policies
+```
+
+#### 정책 JSON 속성
+
+`reader.json`과 `writer.json`은 계정에 연결할 MinIO 접근 정책이다. 각 규칙은 `Action`에 적은 작업을 `Resource`에 적은 대상에 적용한다. [MinIO 정책과 S3 작업](https://docs.min.io/aistor/administration/iam/access/) · [IAM 정책 JSON 속성](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements.html)
+
+| 속성 | 이 예제에서의 의미 |
+| --- | --- |
+| `Version` | `2012-10-17`은 MinIO가 해석할 IAM 정책 문법의 버전이다. |
+| `Statement` | 권한 규칙의 배열이다. 첫 번째 규칙은 버킷에, 두 번째 규칙은 `iceberg/`로 시작하는 객체에 적용한다. |
+| `Effect` | `Allow`는 해당 규칙의 작업을 허용한다. |
+| `Action` | 허용할 S3 API 작업이다. 두 계정 모두 `s3:GetBucketLocation`으로 버킷 리전을 확인하고 `s3:ListBucket`으로 버킷 안의 객체 이름을 조회한다. |
+| `Resource` | 작업 대상을 식별하는 문자열(ARN)이다. `arn:aws:s3:::iceberg-native-poc`은 버킷 자체를, `arn:aws:s3:::iceberg-native-poc/iceberg/*`는 그 버킷에서 키가 `iceberg/`로 시작하는 객체를 지정한다. |
+
+두 정책 모두 버킷 전체의 객체 이름을 나열할 수 있다. 객체 내용을 읽거나 쓰는 권한은 두 번째 규칙의 `iceberg/*` 범위에 적용된다.
+
+<a id="minio-reader"></a>
+
+#### Reader 생성
+
+Reader ID와 secret은 Oracle의 [`NATIVE_MINIO_CRED`](#code-credentials)에 등록한다. `iceberg-reader` 정책은 `s3:GetObject`로 `iceberg/` 아래의 Iceberg 메타데이터와 Parquet 파일을 읽을 수 있게 한다. 최초 설치에서 다음 정책을 등록한다.
+
+```bash
 cd /root/.mc-iceberg-lab/policies
 cat > reader.json <<'POLICY'
-{"Version":"2012-10-17","Statement":[
- {"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::iceberg-native-poc"]},
- {"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::iceberg-native-poc/iceberg/*"]}
-]}
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": ["arn:aws:s3:::iceberg-native-poc"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": ["arn:aws:s3:::iceberg-native-poc/iceberg/*"]
+    }
+  ]
+}
 POLICY
 mc admin policy create native-poc iceberg-reader reader.json
 ```
 
-```bash
-cat > writer.json <<'POLICY'
-{"Version":"2012-10-17","Statement":[
- {"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::iceberg-native-poc"]},
- {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":["arn:aws:s3:::iceberg-native-poc/iceberg/*"]}
-]}
-POLICY
-mc admin policy create native-poc iceberg-writer writer.json
-```
-
-**reader 계정.** `mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 reader ID와 secret을 입력한다.
+`mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 reader ID와 secret을 입력한다.
 
 ```bash
 mc admin user add native-poc
 ```
 
-정책을 연결할 ID를 입력한다.
+`iceberg-reader` 정책을 연결할 Reader ID를 입력한다.
 
 ```bash
 read -rp 'MinIO reader ID: ' reader_id
@@ -325,13 +349,49 @@ mc admin user info native-poc "$reader_id"
 mc admin policy info native-poc iceberg-reader
 ```
 
-**writer 계정.** `mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 writer ID와 secret을 입력한다.
+`mc admin user info`에서 Reader의 ID·상태와 연결된 `iceberg-reader` 정책을 확인한다. `mc admin policy info`에서 위 JSON과 같은 권한이 등록됐는지 확인한다. 접속할 때는 발급 시 보관한 secret을 사용한다.
+
+<a id="minio-writer"></a>
+
+#### Writer 생성
+
+Writer ID와 secret은 Polaris 서비스와 [Iceberg 작성기](#seed)에 사용한다. `iceberg-writer` 정책은 `iceberg/` 아래에서 `s3:GetObject`로 객체를 읽고, `s3:PutObject`로 쓰고, `s3:DeleteObject`로 삭제할 수 있게 한다. `s3:ListMultipartUploadParts`는 진행 중인 멀티파트 업로드의 파트 목록을 조회하고, `s3:AbortMultipartUpload`는 해당 업로드를 취소한다. 최초 설치에서 다음 정책을 등록한다.
+
+```bash
+cd /root/.mc-iceberg-lab/policies
+cat > writer.json <<'POLICY'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": ["arn:aws:s3:::iceberg-native-poc"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": ["arn:aws:s3:::iceberg-native-poc/iceberg/*"]
+    }
+  ]
+}
+POLICY
+mc admin policy create native-poc iceberg-writer writer.json
+```
+
+`mc admin user ls native-poc`에서 확인한 기존 ID는 생성 명령을 건너뛴다. 신규 계정이면 아래 명령에 1-1에서 보관한 writer ID와 secret을 입력한다.
 
 ```bash
 mc admin user add native-poc
 ```
 
-정책을 연결할 ID를 입력한다.
+`iceberg-writer` 정책을 연결할 Writer ID를 입력한다.
 
 ```bash
 read -rp 'MinIO writer ID: ' writer_id
@@ -343,9 +403,7 @@ mc admin user info native-poc "$writer_id"
 mc admin policy info native-poc iceberg-writer
 ```
 
-두 `user info` 결과에서 각각 연결된 정책을 확인한다. secret은 발급 시 비밀 저장소에 보관한 값으로 접속한다. `mc admin user info`에서는 ID·상태·정책을 조회할 수 있다. [MinIO 사용자 생성 CLI](https://github.com/minio/mc/blob/master/cmd/admin-user-add.go)
-
-reader ID·secret은 [Oracle의 `NATIVE_MINIO_CRED`](#code-credentials)에, writer ID·secret은 Polaris 서비스와 [Iceberg 작성기](#seed)에 사용한다.
+`mc admin user info`에서 Writer의 ID·상태와 연결된 `iceberg-writer` 정책을 확인한다. `mc admin policy info`에서 위 JSON과 같은 권한이 등록됐는지 확인한다. 접속할 때는 발급 시 보관한 secret을 사용한다.
 
 <a id="bucket"></a>
 
