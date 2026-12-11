@@ -1901,7 +1901,25 @@ WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 
 검증 DB에는 `NATIVE_POLARIS_SERVICE_CRED`와 `NATIVE_MINIO_CRED`가 모두 `ENABLED=TRUE`로 등록되어 있습니다. 이 경우 [카탈로그 마운트 확인](#code-02-mount)으로 이동합니다. 신규 등록 시 아래 명령을 한 블록씩 실행합니다. 새 MinIO Reader를 만든 환경에서는 5-1에서 보관한 키를 사용합니다.
 
-1. `db-26-2`에서 Oracle 전용 principal 발급 시 출력된 JSON 파일의 `.credentials.clientId`를 입력합니다.
+<a id="polaris-client-id"></a>
+
+**기존 DB에 등록된 client ID 조회.** `IBG_POC@ORCLPDB2`의 SQL*Plus에서 실행합니다. 이 PoC에서는 토큰 갱신용 Credential의 `USERNAME`이 Polaris OAuth client ID입니다.
+
+```sql
+SELECT username AS polaris_client_id
+FROM user_credentials
+WHERE credential_name = 'NATIVE_POLARIS_SERVICE_CRED$TOKEN_REFRESH_CRED';
+```
+
+검증 VM에서는 조회된 ID가 Polaris의 `root` principal에 발급된 client ID와 일치합니다. `NATIVE_POLARIS_SERVICE_CRED`가 이미 활성화된 상태에서 기존 카탈로그를 조회할 때는 아래 `ACCEPT` 입력을 건너뜁니다.
+
+1. **신규 Reader의 client ID 입력.** [Oracle 전용 Polaris 키 발급](#polaris-client-secret)을 마친 `db-26-2`의 같은 Bash 셸에서 다음을 실행합니다. `$key_file`은 발급 명령이 출력한 `oracle_iceberg_reader.json` 파일의 전체 경로입니다.
+
+```bash
+jq -er '.credentials.clientId' "$key_file"
+```
+
+출력된 ID를 SQL*Plus의 다음 프롬프트에 입력합니다.
 
 ```sql
 ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
