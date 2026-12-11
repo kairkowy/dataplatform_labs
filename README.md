@@ -116,17 +116,18 @@ pgrep -x minio
 dnf --disablerepo='*' install /srv/offline/rpms/minio/*.rpm
 install -m 0755 /srv/offline/minio /usr/local/bin/minio
 install -m 0755 /srv/offline/mc /usr/local/bin/mc
-minio --version
-mc --version
 ```
 
-검증 VM `ai-platform`에서 확인한 두 명령의 실행 결과다 (2026-12-11).
-
 ```text
+minio --version
 minio version RELEASE.2025-09-07T16-13-09Z (commit-id=07c3a429bfed433e49018cb0f78a52145d4bedeb)
 Runtime: go1.24.6 linux/amd64
 License: GNU AGPLv3 - https://www.gnu.org/licenses/agpl-3.0.html
 Copyright: 2015-2025 MinIO, Inc.
+```
+
+```text
+mc --version
 mc version RELEASE.2025-08-13T08-35-41Z (commit-id=7394ce0dd2a80935aded936b09fa12cbb3cb8096)
 Runtime: go1.24.6 linux/amd64
 Copyright (c) 2015-2025 MinIO, Inc.
