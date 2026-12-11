@@ -25,6 +25,9 @@ BEGIN
 END;
 /
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+SET LINESIZE 120 TAB OFF
+COLUMN owner FORMAT A30
+COLUMN table_name FORMAT A50
 SELECT owner, table_name FROM TABLE(DBMS_CATALOG.GET_TABLES('MINIO_NATIVE_ONPREM'));
 
 -- 마운트된 REST 카탈로그에서 Polaris 네임스페이스의 테이블 목록을 직접 읽는다.
