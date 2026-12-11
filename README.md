@@ -193,6 +193,7 @@ openssl rand -hex 32
 
     umask 077
     set -o noclobber
+    # MinIO가 첫 기동 때 읽을 관리자 ID와 secret을 설정 파일에 저장한다.
     printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$admin_id" "$admin_secret" > /etc/minio/minio.env
 )
 ```
@@ -250,6 +251,7 @@ UNIT
 ##### 2. systemd에 유닛 등록 및 상태 확인
 
 ```text
+# 새로 작성한 minio-native.service 유닛을 systemd에 등록한다.
 systemctl daemon-reload &&
     systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
 EnvironmentFiles=/etc/minio/minio.env (ignore_errors=no)
@@ -277,6 +279,7 @@ MinIO의 `MINIO_SITE_REGION`에는 `seoul-dc1` 같은 고객 정의 리전명을
 export MC_CONFIG_DIR=/root/.mc-iceberg-lab
 install -d -m 0700 "$MC_CONFIG_DIR/certs/CAs"
 install -m 0644 /home/opc/native-iceberg-poc/certs/native-poc-ca.crt "$MC_CONFIG_DIR/certs/CAs/lab.pem"
+# mc에 MinIO 관리자 접속 별칭 native-poc을 등록한다.
 mc alias set native-poc https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com --api S3v4 --path on
 ```
 
@@ -347,12 +350,14 @@ cat > reader.json <<'POLICY'
   ]
 }
 POLICY
+# reader.json에 정의한 권한을 MinIO에 iceberg-reader 정책으로 등록한다.
 mc admin policy create native-poc iceberg-reader reader.json
 ```
 
 `mc admin user ls native-poc` 결과에 사용할 Reader ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Reader ID와 secret을 입력해 계정을 생성한다.
 
 ```bash
+# 프롬프트에 Reader ID와 secret을 입력해 MinIO 계정을 생성한다.
 mc admin user add native-poc
 ```
 
@@ -363,6 +368,7 @@ read -rp 'MinIO reader ID: ' reader_id
 ```
 
 ```bash
+# iceberg-reader 정책을 Reader 계정에 연결해 iceberg/ 아래 객체의 읽기 권한을 부여한다.
 mc admin policy attach native-poc iceberg-reader --user "$reader_id"
 mc admin user info native-poc "$reader_id"
 mc admin policy info native-poc iceberg-reader
@@ -401,12 +407,14 @@ cat > writer.json <<'POLICY'
   ]
 }
 POLICY
+# writer.json에 정의한 권한을 MinIO에 iceberg-writer 정책으로 등록한다.
 mc admin policy create native-poc iceberg-writer writer.json
 ```
 
 `mc admin user ls native-poc` 결과에 사용할 Writer ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Writer ID와 secret을 입력해 계정을 생성한다.
 
 ```bash
+# 프롬프트에 Writer ID와 secret을 입력해 MinIO 계정을 생성한다.
 mc admin user add native-poc
 ```
 
@@ -417,6 +425,7 @@ read -rp 'MinIO writer ID: ' writer_id
 ```
 
 ```bash
+# iceberg-writer 정책을 Writer 계정에 연결해 iceberg/ 아래 객체의 읽기·쓰기·삭제 권한을 부여한다.
 mc admin policy attach native-poc iceberg-writer --user "$writer_id"
 mc admin user info native-poc "$writer_id"
 mc admin policy info native-poc iceberg-writer
@@ -431,6 +440,7 @@ mc admin policy info native-poc iceberg-writer
 같은 `ai-platform` 관리자 셸에서 실습 버킷을 만들고 목록을 확인한다.
 
 ```bash
+# us-east-1에 iceberg-native-poc 버킷을 생성한다. 이미 있으면 기존 버킷을 사용한다.
 mc mb --ignore-existing --region us-east-1 native-poc/iceberg-native-poc
 mc ls native-poc
 mc stat native-poc/iceberg-native-poc
@@ -439,6 +449,7 @@ mc stat native-poc/iceberg-native-poc
 아래 예제의 객체 키는 `iceberg/examples/hello.json`이다. `mc pipe`가 같은 이름의 객체를 갱신하므로 이 키는 실습 데이터 전용으로 사용한다.
 
 ```bash
+# 예제 JSON을 버킷의 iceberg/examples/hello.json 객체로 저장한다.
 printf '%s\n' '{"message":"hello from MinIO","id":1}' | mc pipe native-poc/iceberg-native-poc/iceberg/examples/hello.json
 mc ls native-poc/iceberg-native-poc/iceberg/examples/
 mc stat native-poc/iceberg-native-poc/iceberg/examples/hello.json
@@ -505,6 +516,7 @@ spec = {"name":"native_catalog", "type":"INTERNAL", "readOnly":False,
                              "endpointInternal":storage,"pathStyleAccess":True,"region":"us-east-1"}}
 current = session.get(catalog_url + "/native_catalog", timeout=15)
 if current.status_code == 404:
+    # MinIO의 iceberg/ 경로를 사용하는 native_catalog를 Polaris에 등록한다.
     created = session.post(catalog_url, json={"catalog":spec}, timeout=20)
     created.raise_for_status()
 else:
@@ -523,6 +535,7 @@ options = {"type":"rest", "uri":base + "/api/catalog", "warehouse":"native_catal
            "s3.force-virtual-addressing":"false",
            "py-io-impl":"pyiceberg.io.pyarrow.PyArrowFileIO"}
 catalog = load_catalog("lake", **options)
+# 테이블을 등록할 NATIVE_POC 네임스페이스가 없으면 생성한다.
 catalog.create_namespace_if_not_exists("NATIVE_POC")
 name = ("NATIVE_POC", "ACCESS_TEST")
 schema = pa.schema([("ID", pa.int64()), ("ITEM_NAME", pa.string()),
@@ -535,6 +548,7 @@ if catalog.table_exists(name):
 elif register_uri:
     if not register_uri.startswith(location + "/metadata/") or not register_uri.endswith(".metadata.json"):
         raise ValueError("Supply the committed metadata URI under this lab table's metadata prefix")
+    # 기존 커밋의 메타데이터 URI로 ACCESS_TEST를 카탈로그에 다시 등록한다.
     table = catalog.register_table(name, register_uri)
 else:
     s3 = fs.S3FileSystem(access_key=writer_id, secret_key=writer_key, region="us-east-1",
@@ -542,6 +556,7 @@ else:
     prefix = location.removeprefix("s3://")
     if s3.get_file_info(fs.FileSelector(prefix, allow_not_found=True)):
         raise RuntimeError("Storage already has files. Enter the known committed metadata URI at the recovery prompt.")
+    # 지정한 MinIO 경로에 Iceberg v2 테이블 NATIVE_POC.ACCESS_TEST를 생성한다.
     table = catalog.create_table(name, schema=schema, location=location,
                                  properties={"format-version":"2","write.parquet.compression-codec":"snappy"})
 if table.location().rstrip("/") != location:
