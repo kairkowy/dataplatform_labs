@@ -220,6 +220,8 @@ stat -c '%a %U' /etc/minio/minio.env
 
 #### MinIO systemd 유닛 등록
 
+유닛 파일은 Linux의 서비스 관리자 `systemd`가 MinIO를 어떤 계정으로, 어떤 명령과 설정으로 실행할지 적어 둔 파일이다. 여기서 **등록**은 `minio-native.service` 파일을 만들고 `systemctl daemon-reload`로 systemd가 그 내용을 읽게 하는 작업이다. TLS와 사설 DNS를 준비한 뒤 [4-3](#transport)에서 `systemctl enable --now minio-native`를 실행하면 MinIO가 즉시 시작되고 다음 부팅 때도 자동으로 시작된다.
+
 ##### 1. 유닛 파일 작성
 
 신규 VM에서 관리자 설정을 마친 뒤 root 셸에서 아래 파일을 작성한다. `EnvironmentFile`은 앞에서 작성한 `/etc/minio/minio.env`를 가리킨다.
