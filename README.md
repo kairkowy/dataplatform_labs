@@ -249,9 +249,12 @@ UNIT
 
 ##### 2. systemd에 유닛 등록 및 상태 확인
 
-```bash
+```text
 systemctl daemon-reload &&
     systemctl show minio-native.service -p LoadState -p ActiveState -p EnvironmentFiles
+EnvironmentFiles=/etc/minio/minio.env (ignore_errors=no)
+LoadState=loaded
+ActiveState=active
 ```
 
 신규 등록 직후의 기대값은 `LoadState=loaded`, `ActiveState=inactive`이며, `EnvironmentFiles`에 `/etc/minio/minio.env`가 표시된다. TLS와 사설 DNS를 구성한 뒤 [4-3](#transport)에서 처음 기동한다.
@@ -260,7 +263,7 @@ systemctl daemon-reload &&
 
 #### 고객 환경의 S3 리전명
 
-MinIO의 `MINIO_SITE_REGION`에는 `seoul-dc1` 같은 고객 정의 리전명을 지정할 수 있다. 이 Oracle 26ai–Polaris–MinIO 구성에서 SQL 조회까지 검증한 값은 **`us-east-1`**이며, 고객 정의 리전명으로 Oracle 조회가 성공하는지는 미검증이다. [MinIO 리전 설정](https://github.com/minio/minio/blob/master/docs/config/README.md)
+MinIO의 `MINIO_SITE_REGION`에는 `seoul-dc1` 같은 고객 정의 리전명을 지정할 수 있다. 이 Oracle 26ai–Polaris–MinIO 구성에서 SQL 조회까지 검증한 값은 **`us-east-1`**이다. [MinIO 리전 설정](https://github.com/minio/minio/blob/master/docs/config/README.md)
 
 <a id="storage-keys"></a>
 
