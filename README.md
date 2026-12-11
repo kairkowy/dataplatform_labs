@@ -280,9 +280,28 @@ install -m 0644 /home/opc/native-iceberg-poc/certs/native-poc-ca.crt "$MC_CONFIG
 mc alias set native-poc https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com --api S3v4 --path on
 ```
 
-```bash
+```text
 mc admin info native-poc
+●  ai-platform.subnet0lab23ai.labswoko.oraclevcn.com
+   Uptime: 3 hours
+   Version: 2025-09-07T16:13:09Z
+   Network: 1/1 OK
+   Drives: 1/1 OK
+   Pool: 1
+
+┌──────┬───────────────────────┬─────────────────────┬──────────────┐
+│ Pool │ Drives Usage          │ Erasure stripe size │ Erasure sets │
+│ 1st  │ 45.0% (total: 29 GiB) │ 1                   │ 1            │
+└──────┴───────────────────────┴─────────────────────┴──────────────┘
+
+10 KiB Used, 1 Bucket, 6 Objects
+1 drive online, 0 drives offline, EC:0
+```
+
+```text
 mc admin user ls native-poc
+enabled    nativepocreader       native-iceberg-re...
+enabled    nativepolaris         native-polaris-st...
 ```
 
 ```bash
