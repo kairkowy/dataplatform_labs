@@ -45,6 +45,7 @@ if [[ $role == minio ]]; then
     envfile=/etc/minio/minio.env
     install -d -m 0750 -o minio -g minio /var/lib/minio /data/minio
     if [[ ! -e $envfile ]]; then
+        # 최초 설정한 값은 ai-platform의 /etc/minio/minio.env에 MINIO_ROOT_USER, MINIO_ROOT_PASSWORD로 저장된다.
         id=$(access_id 'New MinIO root access key ID')
         pw=$(secret 'New MinIO root secret key')
         (umask 077; printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$id" "$pw" > "$envfile")
@@ -59,6 +60,8 @@ else
     envfile=/etc/polaris/polaris.env
     if [[ ! -e $envfile ]]; then
         # Polaris의 토큰 발급용 비밀값과 MinIO 쓰기용 S3 키를 각각 입력한다.
+        # 기존 관리자 secret은 aiagent의 /etc/polaris/bootstrap/polaris-auth.env에 있는 POLARIS_ROOT_CLIENT_SECRET이다.
+        # Writer 키는 ai-platform의 /home/opc/native-iceberg-poc/config/polaris-s3.env에 있는 POLARIS_S3_ACCESS_KEY, POLARIS_S3_SECRET_KEY이다.
         oauth=$(secret 'Polaris OAuth secret for principal root')
         id=$(access_id 'MinIO writer access key ID')
         pw=$(secret 'MinIO writer secret key')

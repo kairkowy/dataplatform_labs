@@ -179,6 +179,8 @@ MINIO_SITE_REGION=us-east-1
 openssl rand -hex 32
 ```
 
+> **키 위치**　최초 설치 시 바로 위에서 생성해 보관한 값을 입력한다. 이 블록이 `ai-platform`의 `/etc/minio/minio.env`에 관리자 ID를 `MINIO_ROOT_USER`, secret을 `MINIO_ROOT_PASSWORD`로 저장한다.
+
 다음 블록 전체를 실행한 뒤 프롬프트에 ID와 secret을 차례로 입력한다. 설정 파일은 root만 읽고 쓸 수 있으며, 다음 절에서 등록할 `minio-native.service`가 첫 기동 때 읽는다.
 
 ```bash
@@ -301,6 +303,10 @@ install -d -o root -g polaris -m 0750 /etc/polaris /etc/polaris/certs
 ```
 
 최초 부팅에 쓸 관리자 client ID는 이 예제에서 `root`로 정한다. `openssl rand -hex 32`로 새 관리자 secret을 발급해 비밀 관리 도구에 보관하고 아래 첫 질문에 입력한다. 나머지 두 값은 [1-1](#minio)에서 정한 MinIO writer의 ID와 secret이다. 기존 VM은 구축 당시의 관리용 client ID를 사용한다.
+
+> **키 위치**　신규 관리자 secret은 위에서 생성한 값을 입력한다. 이 블록이 `aiagent`의 `/etc/polaris/polaris.env`에 `POLARIS_BOOTSTRAP_CREDENTIALS`의 세 번째 항목으로 저장한다. 검증 VM에서 기존 관리자 키를 확인할 때는 `/etc/polaris/bootstrap/polaris-auth.env`의 `POLARIS_ROOT_CLIENT_SECRET`을 본다.
+>
+> MinIO Writer는 `ai-platform`의 `/home/opc/native-iceberg-poc/config/polaris-s3.env`에서 `POLARIS_S3_ACCESS_KEY`와 `POLARIS_S3_SECRET_KEY`를 확인한다. 신규 구축 시에는 1-1에서 정한 Writer 키를 입력한다.
 
 ```bash
 if [[ ! -e /etc/polaris/polaris.env ]]; then
@@ -742,6 +748,8 @@ HTTPS 확인이 끝나면 오브젝트 스토리지 VM으로 돌아와 MinIO 계
 
 [4-3](#transport)의 HTTPS 확인 후 `ai-platform`의 root 셸에서 진행한다. 먼저 `mc`가 내부 CA를 신뢰하도록 설정하고 관리자 별칭을 등록한다. `mc alias set`이 묻는 access key와 secret key에 앞에서 [조회하거나 새로 설정한 관리자 ID](#minio-admin)와 비밀 저장소에 보관한 관리자 secret을 입력한다. [MinIO 사용자 생성 CLI](https://github.com/minio/mc/blob/master/cmd/admin-user-add.go)
 
+> **키 위치**　`ai-platform`의 `/etc/minio/minio.env`에서 ID는 `MINIO_ROOT_USER`, secret은 `MINIO_ROOT_PASSWORD`를 사용한다.
+
 ```bash
 export MC_CONFIG_DIR=/root/.mc-iceberg-lab
 install -d -m 0700 "$MC_CONFIG_DIR/certs/CAs"
@@ -823,6 +831,8 @@ mc admin policy create native-poc iceberg-reader reader.json
 
 `mc admin user ls native-poc` 결과에 사용할 Reader ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Reader ID와 secret을 입력해 계정을 생성한다.
 
+> **검증 VM의 키 위치**　`ai-platform`의 `/home/opc/native-iceberg-poc/config/s3-test.env`에서 ID는 `TEST_ACCESS_KEY`, secret은 `TEST_SECRET_KEY`를 사용한다.
+
 ```bash
 # 프롬프트에 Reader ID와 secret을 입력해 MinIO 계정을 생성한다.
 mc admin user add native-poc
@@ -879,6 +889,8 @@ mc admin policy create native-poc iceberg-writer writer.json
 ```
 
 `mc admin user ls native-poc` 결과에 사용할 Writer ID가 있으면 해당 ID로 정책 연결 단계부터 진행한다. 없으면 아래 명령을 실행하고 1-1에서 보관한 Writer ID와 secret을 입력해 계정을 생성한다.
+
+> **검증 VM의 키 위치**　`ai-platform`의 `/home/opc/native-iceberg-poc/config/polaris-s3.env`에서 ID는 `POLARIS_S3_ACCESS_KEY`, secret은 `POLARIS_S3_SECRET_KEY`를 사용한다.
 
 ```bash
 # 프롬프트에 Writer ID와 secret을 입력해 MinIO 계정을 생성한다.
@@ -1014,7 +1026,9 @@ orders_05.parquet 30 orders 1369 bytes
 
 ### 5-4. 원천 파일을 MinIO에 업로드
 
-[MinIO Writer](#minio-writer)의 키를 같은 셸에 입력한다. 아래 `put_object`는 원천 파일을 그대로 저장하고, `head_object`는 저장한 파일의 크기와 SHA-256 속성을 확인한다.
+같은 셸에 [5-1에서 생성한 MinIO Writer 키](#minio-writer)를 입력한다. 아래 `put_object`는 원천 파일을 그대로 저장하고, `head_object`는 저장한 파일의 크기와 SHA-256 속성을 확인한다.
+
+> **검증 VM의 키 위치**　`ai-platform`의 `/home/opc/native-iceberg-poc/config/polaris-s3.env`에서 ID는 `POLARIS_S3_ACCESS_KEY`, secret은 `POLARIS_S3_SECRET_KEY`를 사용한다.
 
 ```bash
 read -rp 'MinIO writer access key ID: ' AWS_ACCESS_KEY_ID
@@ -1091,6 +1105,8 @@ iceberg/incoming/file-inventory/30-orders/orders_05.parquet 1369
 | ③ 커밋 | PyIceberg가 Polaris REST API에 커밋 요청 | Polaris가 현재 메타데이터 위치를 갱신. 이후 Oracle이 새 스냅샷 조회 가능 |
 
 적재 방식은 **수동 배치**다. 이전 샘플이 등록된 환경에서는 `table.overwrite`가 해당 파일의 목록 행만 새 객체 키로 교체한다. 이전 객체와 스냅샷은 보존된다. MinIO에 원천 파일을 올린 시점과 Polaris에서 새 파일 목록을 볼 수 있는 시점 사이에는 이 커밋 단계가 있다. 새 파일을 올린 뒤 이 단계를 다시 실행하면 새 객체 키에 해당하는 행을 추가한다. 카탈로그 쓰기에는 Polaris OAuth 자격 증명, MinIO 객체 쓰기에는 앞에서 입력한 S3 Writer 자격 증명을 사용한다. [PyIceberg 쓰기 API](https://py.iceberg.apache.org/api/)
+
+> **키 위치**　검증 VM `ai-platform`의 `/home/opc/native-iceberg-poc/config/polaris-auth.env`에서 ID는 `POLARIS_ROOT_CLIENT_ID`, secret은 `POLARIS_ROOT_CLIENT_SECRET`를 사용한다. 신규 구축 시에는 [2-1](#polaris)에서 설정한 관리자 ID와 secret을 사용한다.
 
 ```bash
 read -rp 'Polaris catalog writer client ID: ' POLARIS_CLIENT_ID
@@ -1304,11 +1320,15 @@ https() {
 
 관리자 client ID를 입력합니다. **관리자 자격 증명**에는 2-1에서 Polaris를 처음 구성할 때 보관한 값 또는 운영자가 제공한 발급 권한이 있는 계정을 사용합니다.
 
+> **키 위치**　검증 VM `aiagent`의 `/etc/polaris/bootstrap/polaris-auth.env`에서 관리자 ID는 `POLARIS_ROOT_CLIENT_ID`, secret은 `POLARIS_ROOT_CLIENT_SECRET`를 사용한다.
+
 ```bash
 read -rp 'Polaris 관리자 client ID: ' admin_id
 ```
 
 다음을 실행하면 `curl`이 관리자 secret을 숨겨 입력받습니다. 받은 관리자 토큰은 현재 셸의 `admin_token`에 보관됩니다.
+
+> **secret 입력**　아래 `curl`의 암호 프롬프트에는 `aiagent`의 `/etc/polaris/bootstrap/polaris-auth.env`에 있는 `POLARIS_ROOT_CLIENT_SECRET` 값을 입력한다.
 
 ```bash
 admin_token=$(https --user "$admin_id" \
@@ -1400,6 +1420,8 @@ jq -er '.credentials.clientSecret' "$key_file"
 ```
 
 **새 키로 FILE_INVENTORY 읽기를 검증합니다.** 아래 명령이 비밀번호를 물으면 방금 확인한 **Oracle 전용 secret**을 입력합니다. `PRINCIPAL_ROLE:ALL`은 이 principal에 연결한 역할을 활성화합니다. 이 토큰으로 테이블의 `metadata-location`이 출력되면 발급한 키와 읽기 권한이 함께 작동한 것입니다.
+
+> **키 위치**　`db-26-2`에서 이번 발급 명령이 출력한 `발급 파일` 경로(`$key_file`)를 사용한다. 이 JSON의 `.credentials.clientSecret`이 아래 암호 프롬프트에 입력할 값이다.
 
 ```bash
 reader_token=$(https --user "$(jq -er '.credentials.clientId' "$key_file")" \
@@ -1811,27 +1833,27 @@ SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 ```
 
-아래 명령은 한 블록씩 실행하고 `SQL>`가 돌아오면 다음 값을 입력합니다.
+검증 DB에는 `NATIVE_POLARIS_SERVICE_CRED`와 `NATIVE_MINIO_CRED`가 모두 `ENABLED=TRUE`로 등록되어 있습니다. 이 경우 [카탈로그 마운트 확인](#code-02-mount)으로 이동합니다. 신규 등록 시 아래 명령을 한 블록씩 실행합니다. 새 MinIO Reader를 만든 환경에서는 5-1에서 보관한 키를 사용합니다.
 
-1. 발급 파일의 `credentials.clientId`를 입력합니다.
+1. `db-26-2`에서 Oracle 전용 principal 발급 시 출력된 JSON 파일의 `.credentials.clientId`를 입력합니다.
 
 ```sql
 ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
 ```
 
-2. 같은 발급 파일의 `credentials.clientSecret`을 입력합니다.
+2. Polaris OAuth secret은 `db-26-2`의 `/home/oracle/polaris-reader.<생성된 접미사>/oracle_iceberg_reader.json`에서 `.credentials.clientSecret`을 입력합니다. 정확한 파일명은 키 발급 명령이 출력한 `발급 파일` 경로를 사용합니다.
 
 ```sql
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
 ```
 
-3. MinIO 읽기 계정의 access key ID를 입력합니다.
+3. MinIO Reader ID는 검증 VM `ai-platform`의 `/home/opc/native-iceberg-poc/config/s3-test.env`에서 `TEST_ACCESS_KEY`를 입력합니다.
 
 ```sql
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ```
 
-4. 같은 MinIO 계정의 secret key를 입력합니다.
+4. MinIO Reader secret은 검증 VM `ai-platform`의 `/home/opc/native-iceberg-poc/config/s3-test.env`에서 `TEST_SECRET_KEY`를 입력합니다.
 
 ```sql
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
@@ -2194,8 +2216,12 @@ with open('/dev/tty', encoding='utf-8') as terminal:
 ca = "/etc/polaris/certs/ca.crt"
 base = "https://polaris-443.native-iceberg.test"
 storage = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
+# Polaris 관리자 ID와 secret은 aiagent의 /etc/polaris/bootstrap/polaris-auth.env에서 확인한다.
+# 입력 순서는 POLARIS_ROOT_CLIENT_ID, POLARIS_ROOT_CLIENT_SECRET이다.
 client_id = getpass.getpass("Polaris OAuth client ID: ")
 password = getpass.getpass("Polaris OAuth client secret: ")
+# MinIO Writer ID와 secret은 ai-platform의 /home/opc/native-iceberg-poc/config/polaris-s3.env에서 확인한다.
+# 입력 순서는 POLARIS_S3_ACCESS_KEY, POLARIS_S3_SECRET_KEY이다.
 writer_id = getpass.getpass("MinIO writer access key ID: ")
 writer_key = getpass.getpass("MinIO writer secret key: ")
 # 카탈로그는 OAuth, 객체 쓰기는 별도의 MinIO writer 키로 인증한다.

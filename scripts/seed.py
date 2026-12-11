@@ -13,8 +13,12 @@ args = parser.parse_args()
 ca = "/etc/polaris/certs/ca.crt"
 base = "https://polaris-443.native-iceberg.test"
 storage = "https://ai-platform.subnet0lab23ai.labswoko.oraclevcn.com"
+# Polaris 관리자 ID와 secret은 aiagent의 /etc/polaris/bootstrap/polaris-auth.env에서 확인한다.
+# 입력 순서는 POLARIS_ROOT_CLIENT_ID, POLARIS_ROOT_CLIENT_SECRET이다.
 client_id = getpass.getpass("Polaris OAuth client ID: ")
 password = getpass.getpass("Polaris OAuth client secret: ")
+# MinIO Writer ID와 secret은 ai-platform의 /home/opc/native-iceberg-poc/config/polaris-s3.env에서 확인한다.
+# 입력 순서는 POLARIS_S3_ACCESS_KEY, POLARIS_S3_SECRET_KEY이다.
 writer_id = getpass.getpass("MinIO writer access key ID: ")
 writer_key = getpass.getpass("MinIO writer secret key: ")
 session = requests.Session()

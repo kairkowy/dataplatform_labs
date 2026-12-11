@@ -5,8 +5,11 @@ SET HISTORY OFF
 SET DEFINE ON
 SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+-- db-26-2의 principal 발급 결과 JSON에서 .credentials.clientId와 .credentials.clientSecret을 입력한다.
+-- 발급 파일 경로는 /home/oracle/polaris-reader.<생성된 접미사>/oracle_iceberg_reader.json 형식이다.
 ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
+-- ai-platform의 /home/opc/native-iceberg-poc/config/s3-test.env에서 TEST_ACCESS_KEY와 TEST_SECRET_KEY를 입력한다.
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE
 

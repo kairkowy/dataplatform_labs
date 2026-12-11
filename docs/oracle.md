@@ -368,27 +368,27 @@ SPOOL OFF
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 ```
 
-아래 명령은 한 블록씩 실행하고 `SQL>`가 돌아오면 다음 값을 입력합니다.
+검증 DB에는 두 자격 증명이 모두 `ENABLED=TRUE`로 등록되어 있습니다. 이 경우 [카탈로그 마운트 확인](#code-02-mount)으로 이동합니다. 신규 등록 시 아래 명령을 한 블록씩 실행합니다. 새 MinIO Reader를 만든 환경은 발급 시 보관한 키를 사용합니다.
 
-1. 발급 파일의 `credentials.clientId`를 입력합니다.
+1. `db-26-2`에서 Oracle 전용 principal 발급 시 출력된 JSON 파일의 `.credentials.clientId`를 입력합니다.
 
 ```sql
 ACCEPT polaris_id CHAR PROMPT 'Polaris OAuth client ID: ' HIDE
 ```
 
-2. 같은 발급 파일의 `credentials.clientSecret`을 입력합니다.
+2. Polaris OAuth secret은 `db-26-2`의 `/home/oracle/polaris-reader.<생성된 접미사>/oracle_iceberg_reader.json`에서 `.credentials.clientSecret`을 입력합니다. 정확한 파일명은 키 발급 명령이 출력한 `발급 파일` 경로를 사용합니다.
 
 ```sql
 ACCEPT polaris_secret CHAR PROMPT 'Polaris OAuth client secret: ' HIDE
 ```
 
-3. MinIO 읽기 계정의 access key ID를 입력합니다.
+3. MinIO Reader ID는 검증 VM `ai-platform`의 `/home/opc/native-iceberg-poc/config/s3-test.env`에서 `TEST_ACCESS_KEY`를 입력합니다.
 
 ```sql
 ACCEPT minio_id CHAR PROMPT 'MinIO read access key ID: ' HIDE
 ```
 
-4. 같은 MinIO 계정의 secret key를 입력합니다.
+4. MinIO Reader secret은 검증 VM `ai-platform`의 `/home/opc/native-iceberg-poc/config/s3-test.env`에서 `TEST_SECRET_KEY`를 입력합니다.
 
 ```sql
 ACCEPT minio_secret CHAR PROMPT 'MinIO read secret key: ' HIDE

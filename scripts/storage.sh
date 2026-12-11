@@ -26,6 +26,8 @@ for role in reader writer; do
 ]}
 EOF
     mc admin policy create native-poc "iceberg-$role" "$work/$role.json"
+    # ai-platform의 Reader 키는 /home/opc/native-iceberg-poc/config/s3-test.env (TEST_ACCESS_KEY, TEST_SECRET_KEY)에서 확인한다.
+    # Writer 키는 /home/opc/native-iceberg-poc/config/polaris-s3.env (POLARIS_S3_ACCESS_KEY, POLARIS_S3_SECRET_KEY)에서 확인한다.
     user_id=$(access_id "MinIO $role access key ID")
     if ! mc admin user info native-poc "$user_id" >/dev/null 2>&1; then
         pw=$(secret "MinIO $role secret key")
