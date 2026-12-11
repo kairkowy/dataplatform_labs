@@ -541,17 +541,29 @@ SELECT DBMS_CATALOG.GENERATE_TABLE_SELECT('MINIO_NATIVE_ONPREM', 'NATIVE_POC', '
 ### 5-7. MinIO 객체를 외부 테이블과 Oracle 뷰로 연결
 
 <a id="object-json"></a>
+<a id="access-parquet"></a>
 
-#### 일반 JSON 객체 읽기
+#### ACCESS_TEST가 만든 Parquet 객체 읽기
 
-`IBG_POC@ORCLPDB2`에서 [1-3](../README.md#bucket)의 `hello.json`을 읽는다. 카탈로그 메타데이터 없이 같은 MinIO reader 자격 증명과 리전 버킷 주소만 사용한다. 해당 실습 객체를 만든 환경의 기대값은 `hello from MinIO`다.
+[1-4 샘플데이터 준비](../README.md#seed)에서 출력한 `PARQUET_URI` 중 하나를 사용한다. 아래 주소는 검증 VM의 실제 파일이다. 새로 커밋했다면 `DEFINE` 줄의 주소를 자신의 출력값으로 바꾼다. `IBG_POC@ORCLPDB2`에서 같은 주소로 파일을 읽고 외부 테이블을 만든다.
 
 ```sql
-SELECT JSON_VALUE(DBMS_CLOUD.GET_OBJECT(
-         credential_name => 'NATIVE_MINIO_CRED',
-         object_uri => 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/examples/hello.json'),
-         '$.message') AS message
-FROM dual;
+SET DEFINE ON
+SET VERIFY OFF
+COLUMN file_header FORMAT A11
+DEFINE access_parquet_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet'
+
+SELECT DBMS_LOB.GETLENGTH(payload) AS file_bytes,
+       UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(payload, 4, 1)) AS file_header
+FROM (SELECT DBMS_CLOUD.GET_OBJECT(
+               credential_name => 'NATIVE_MINIO_CRED',
+               object_uri      => '&access_parquet_uri') AS payload
+      FROM dual);
+```
+```text
+FILE_BYTES FILE_HEADER
+---------- -----------
+      1711 PAR1
 ```
 
 #### 실습용 외부 테이블과 뷰 확인
@@ -626,7 +638,7 @@ COLUMN metadata_uri CLEAR
 
 #### Parquet 파일 한 개를 뷰로 연결
 
-아래 `LOCATION`은 검증에 사용한 실제 Parquet 파일입니다. [1-4](../README.md#seed)에서 새 데이터를 만들었다면 커밋 명령이 출력한 `PARQUET_URI`로 이 한 줄을 바꿉니다.
+같은 SQL*Plus 세션에서 앞서 읽은 파일의 `access_parquet_uri`를 그대로 사용한다. 이 외부 테이블은 그 파일 한 개의 데이터 행을 읽는다.
 
 ```sql
 CREATE TABLE XT_ACCESS_FILE (
@@ -637,12 +649,13 @@ CREATE TABLE XT_ACCESS_FILE (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
   )
-  LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet')
+  LOCATION ('&access_parquet_uri')
 );
 ```
 
 ```sql
 CREATE VIEW V_ACCESS_FILE AS SELECT id, item_name, quantity, status FROM XT_ACCESS_FILE;
+UNDEFINE access_parquet_uri
 ```
 
 <a id="check-lab-views"></a>

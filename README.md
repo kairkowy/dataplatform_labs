@@ -446,7 +446,7 @@ mc admin policy info native-poc iceberg-writer
 
 <a id="bucket"></a>
 
-### 1-3. 버킷 생성·조회와 일반 객체 쓰기·읽기
+### 1-3. 버킷 생성·조회
 
 같은 `ai-platform` 관리자 셸에서 실습 버킷을 만들고 목록을 확인한다.
 
@@ -457,23 +457,11 @@ mc ls native-poc
 mc stat native-poc/iceberg-native-poc
 ```
 
-아래 예제의 객체 키는 `iceberg/examples/hello.json`이다. `mc pipe`가 같은 이름의 객체를 갱신하므로 이 키는 실습 데이터 전용으로 사용한다.
-
-```bash
-# 예제 JSON을 버킷의 iceberg/examples/hello.json 객체로 저장한다.
-printf '%s\n' '{"message":"hello from MinIO","id":1}' | mc pipe native-poc/iceberg-native-poc/iceberg/examples/hello.json
-mc ls native-poc/iceberg-native-poc/iceberg/examples/
-mc stat native-poc/iceberg-native-poc/iceberg/examples/hello.json
-mc cat native-poc/iceberg-native-poc/iceberg/examples/hello.json
-```
-
-마지막 줄에서 `hello from MinIO`를 확인한다. [5-7의 SQL](#object-json)로 Oracle에서도 같은 객체를 읽는다.
-
 <a id="seed"></a>
 
-### 1-4. 별도 예제 · ACCESS_TEST 샘플 5행 커밋
+### 1-4. 샘플데이터 준비
 
-원천 파일 목록 실습은 [데이터 준비](#inventory-data)에서 시작한다. 이 절은 [5-6~5-8](#snapshot)의 장비 수량 예제용이다.
+`NATIVE_POC.ACCESS_TEST`에 장비 수량 샘플 5행을 커밋한다. [5-6](#snapshot)에서는 Iceberg 테이블을 조회하고, [5-7](#access-parquet)에서는 같은 커밋이 만든 Parquet 파일 하나를 MinIO에서 직접 읽는다. CSV·Parquet 원천 파일 5개의 목록을 만드는 실습은 [데이터 준비](#inventory-data)에서 시작한다.
 
 **실행 위치가 `aiagent`로 바뀐다.** Iceberg 데이터는 MinIO에 저장되고 커밋은 Polaris에 등록된다. [2-1](#polaris)과 [4-3](#transport)을 마친 뒤, Polaris 서비스와 같은 사설 DNS를 사용하는 셸을 연다. 아래 HTTPS 관리 호출에는 구축 시 보관한 Polaris 관리자 ID·secret을, S3 쓰기에는 1-2의 writer ID·secret을 입력한다.
 
@@ -588,7 +576,7 @@ for task in table.scan().plan_files():
 PY
 ```
 
-`SNAPSHOT`은 현재 스냅샷 ID, `METADATA`는 복구에 쓸 S3 URI, `PARQUET_URI`는 Oracle에서 개별 파일을 조회할 HTTPS URI다. 신규 테이블은 파일명이 매번 달라지므로 세 출력을 보관한다. 이어서 [2-2](#polaris-client-secret)로 이동한다.
+`SNAPSHOT`은 현재 스냅샷 ID, `METADATA`는 복구에 쓸 S3 URI, `PARQUET_URI`는 Oracle에서 개별 파일을 조회할 HTTPS URI다. 새로 커밋하면 파일명이 달라질 수 있다. [5-7의 파일 조회](#access-parquet)에서 사용할 `PARQUET_URI`를 복사하고 복구용 `METADATA`도 보관한다. 이어서 [2-2](#polaris-client-secret)로 이동한다.
 
 <a id="polaris"></a>
 
@@ -682,7 +670,7 @@ systemctl cat polaris-native.service
 | Oracle 전용 Bearer 토큰 | Polaris 토큰 엔드포인트가 위 두 값으로 발급 | Oracle이 `DBMS_CATALOG`의 카탈로그·테이블 조회를 인증합니다. SQL*Plus에서 직접 토큰을 입력할 필요는 없습니다. |
 | MinIO 읽기 access key ID와 secret key | 1-2에서 버킷 읽기 정책을 연결한 MinIO 계정 | `DBMS_CLOUD.CREATE_CREDENTIAL`로 `NATIVE_MINIO_CRED`에 등록합니다. Oracle이 MinIO의 객체를 읽을 때 S3 요청에 서명합니다. |
 
-**준비.** [Iceberg 적재](#inventory-commit)에서 `native_catalog`와 `NATIVE_POC.FILE_INVENTORY`를 만든 뒤 시작합니다. DB서버 VM `db-26-2`의 **별도 Bash 터미널**에서 OS 계정 `oracle`로 진행합니다. 이 터미널의 `curl`과 `jq`를 사용합니다. 모든 API 호출은 사설 DNS와 내부 CA로 Polaris HTTPS 443에 연결합니다.
+**준비.** 원천 파일 목록 실습은 [Iceberg 적재](#inventory-commit)에서 `FILE_INVENTORY`를, 장비 수량 실습은 [1-4](#seed)에서 `ACCESS_TEST`를 만든 뒤 시작합니다. 이 절 마지막의 키 검증 요청에는 자신이 만든 테이블 이름을 사용합니다. DB서버 VM `db-26-2`의 **별도 Bash 터미널**에서 OS 계정 `oracle`로 진행합니다. 이 터미널의 `curl`과 `jq`를 사용합니다. 모든 API 호출은 사설 DNS와 내부 CA로 Polaris HTTPS 443에 연결합니다.
 
 ```bash
 set -o pipefail
@@ -791,7 +779,7 @@ jq -er '.credentials.clientId' "$key_file"
 jq -er '.credentials.clientSecret' "$key_file"
 ```
 
-**새 키로 직접 검증합니다.** 아래 명령이 비밀번호를 물으면 방금 확인한 **Oracle 전용 secret**을 입력합니다. `PRINCIPAL_ROLE:ALL`은 이 principal에 연결한 역할을 활성화합니다. 이 토큰으로 테이블의 `metadata-location`이 출력되면 발급한 키와 읽기 권한이 함께 작동한 것입니다.
+**새 키로 직접 검증합니다.** 아래 GET 요청은 원천 파일 목록 실습 기준입니다. 1-4의 장비 수량 실습에서는 URL 끝의 `tables/FILE_INVENTORY`를 `tables/ACCESS_TEST`로 바꿉니다. 아래 명령이 비밀번호를 물으면 방금 확인한 **Oracle 전용 secret**을 입력합니다. `PRINCIPAL_ROLE:ALL`은 이 principal에 연결한 역할을 활성화합니다. 이 토큰으로 테이블의 `metadata-location`이 출력되면 발급한 키와 읽기 권한이 함께 작동한 것입니다.
 
 ```bash
 reader_token=$(https --user "$(jq -er '.credentials.clientId' "$key_file")" \
@@ -1711,17 +1699,29 @@ SELECT DBMS_CATALOG.GENERATE_TABLE_SELECT('MINIO_NATIVE_ONPREM', 'NATIVE_POC', '
 ### 5-7. MinIO 객체를 외부 테이블과 Oracle 뷰로 연결
 
 <a id="object-json"></a>
+<a id="access-parquet"></a>
 
-#### 일반 JSON 객체 읽기
+#### ACCESS_TEST가 만든 Parquet 객체 읽기
 
-`IBG_POC@ORCLPDB2`에서 [1-3](#bucket)의 `hello.json`을 읽는다. 카탈로그 메타데이터 없이 같은 MinIO reader 자격 증명과 리전 버킷 주소만 사용한다. 해당 실습 객체를 만든 환경의 기대값은 `hello from MinIO`다.
+[1-4 샘플데이터 준비](#seed)에서 출력한 `PARQUET_URI` 중 하나를 사용한다. 아래 주소는 검증 VM의 실제 파일이다. 새로 커밋했다면 `DEFINE` 줄의 주소를 자신의 출력값으로 바꾼다. `IBG_POC@ORCLPDB2`에서 같은 주소로 파일을 읽고 외부 테이블을 만든다.
 
 ```sql
-SELECT JSON_VALUE(DBMS_CLOUD.GET_OBJECT(
-         credential_name => 'NATIVE_MINIO_CRED',
-         object_uri => 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/examples/hello.json'),
-         '$.message') AS message
-FROM dual;
+SET DEFINE ON
+SET VERIFY OFF
+COLUMN file_header FORMAT A11
+DEFINE access_parquet_uri = 'https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet'
+
+SELECT DBMS_LOB.GETLENGTH(payload) AS file_bytes,
+       UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(payload, 4, 1)) AS file_header
+FROM (SELECT DBMS_CLOUD.GET_OBJECT(
+               credential_name => 'NATIVE_MINIO_CRED',
+               object_uri      => '&access_parquet_uri') AS payload
+      FROM dual);
+```
+```text
+FILE_BYTES FILE_HEADER
+---------- -----------
+      1711 PAR1
 ```
 
 #### 실습용 외부 테이블과 뷰 확인
@@ -1796,7 +1796,7 @@ COLUMN metadata_uri CLEAR
 
 #### Parquet 파일 한 개를 뷰로 연결
 
-아래 `LOCATION`은 검증에 사용한 실제 Parquet 파일입니다. [1-4](#seed)에서 새 데이터를 만들었다면 커밋 명령이 출력한 `PARQUET_URI`로 이 한 줄을 바꿉니다.
+같은 SQL*Plus 세션에서 앞서 읽은 파일의 `access_parquet_uri`를 그대로 사용한다. 이 외부 테이블은 그 파일 한 개의 데이터 행을 읽는다.
 
 ```sql
 CREATE TABLE XT_ACCESS_FILE (
@@ -1807,12 +1807,13 @@ CREATE TABLE XT_ACCESS_FILE (
 com.oracle.bigdata.credential.name=NATIVE_MINIO_CRED
 com.oracle.bigdata.fileformat=parquet
   )
-  LOCATION ('https://iceberg-native-poc.s3.us-east-1.amazonaws.com/iceberg/NATIVE_POC/ACCESS_TEST/data/00000-0-846f7359-ba93-488c-955a-6ab670163ba0.parquet')
+  LOCATION ('&access_parquet_uri')
 );
 ```
 
 ```sql
 CREATE VIEW V_ACCESS_FILE AS SELECT id, item_name, quantity, status FROM XT_ACCESS_FILE;
+UNDEFINE access_parquet_uri
 ```
 
 <a id="check-lab-views"></a>
