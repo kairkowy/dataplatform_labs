@@ -1851,6 +1851,8 @@ SHOW CON_NAME
 
 결과는 각각 `IBG_POC`와 `ORCLPDB2`입니다.
 
+<a id="credential-status"></a>
+
 ##### 자격 증명과 마운트 확인
 
 신규 구축이나 마운트 점검 시에는 같은 `IBG_POC` 세션에서 다음을 조회합니다.
@@ -1859,10 +1861,23 @@ SHOW CON_NAME
 SELECT credential_name, enabled
 FROM user_credentials
 WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
+```
+```text
+CREDENTIAL_NAME                ENABLED
+------------------------------ ---------------
+NATIVE_MINIO_CRED              TRUE
+NATIVE_POLARIS_SERVICE_CRED    TRUE
+```
 
+```sql
 SELECT catalog_name, is_enabled
 FROM user_mounted_catalogs
 WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+```
+```text
+CATALOG_NAME                   IS_ENABLE
+------------------------------ ---------
+MINIO_NATIVE_ONPREM            YES
 ```
 
 새 환경에서 조회 결과가 없으면 아래 [자격 증명 등록](#code-credentials)부터 진행합니다. 자격 증명 두 개가 이미 활성화되어 있으면 [카탈로그 마운트](#code-02-mount)로, `MINIO_NATIVE_ONPREM`까지 활성화되어 있으면 [파일 목록 뷰 생성](#inventory-view)로 이동합니다.

@@ -354,6 +354,8 @@ SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file
 
 첫 쿼리는 Iceberg 스냅샷의 5행을, 두 번째 쿼리는 MinIO의 Parquet 파일에서 `ROW_COUNT = 5`, `TOTAL_QUANTITY = 1500`을 반환합니다. 상태별 수량은 [5-8의 집계 SQL](#code-06-query-views)에서 확인할 수 있습니다.
 
+<a id="credential-status"></a>
+
 #### 자격 증명과 카탈로그 마운트 상태 확인
 
 신규 구축이나 마운트 점검 시에는 같은 `IBG_POC` 세션에서 다음을 조회합니다.
@@ -362,10 +364,23 @@ SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file
 SELECT credential_name, enabled
 FROM user_credentials
 WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
+```
+```text
+CREDENTIAL_NAME                ENABLED
+------------------------------ ---------------
+NATIVE_MINIO_CRED              TRUE
+NATIVE_POLARIS_SERVICE_CRED    TRUE
+```
 
+```sql
 SELECT catalog_name, is_enabled
 FROM user_mounted_catalogs
 WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
+```
+```text
+CATALOG_NAME                   IS_ENABLE
+------------------------------ ---------
+MINIO_NATIVE_ONPREM            YES
 ```
 
 새 환경에서 조회 결과가 없으면 아래 [자격 증명 등록](#code-credentials)부터 진행합니다. 자격 증명 두 개가 이미 활성화되어 있으면 [카탈로그 마운트](#code-02-mount)로, `MINIO_NATIVE_ONPREM`까지 활성화되어 있으면 [5-6의 현재 스냅샷 조회](#snapshot)로 이동합니다.
