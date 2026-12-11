@@ -241,6 +241,13 @@ WHERE principal = 'C##CLOUD$SERVICE'
                'iceberg-native-poc.s3.us-east-1.amazonaws.com')
 ORDER BY principal, host;
 ```
+```text
+PRINCIPAL                      HOST                                                         LOWER_PORT UPPER_PORT PRIVILEGE
+------------------------------ ------------------------------------------------------------ ---------- ---------- ------------------------------
+C##CLOUD$SERVICE               iceberg-native-poc.s3.amazonaws.com                                 443        443 HTTP
+C##CLOUD$SERVICE               iceberg-native-poc.s3.us-east-1.amazonaws.com                       443        443 HTTP
+C##CLOUD$SERVICE               polaris-443.native-iceberg.test                                     443        443 HTTP
+```
 
 #### ORCLPDB2 · 공통 서비스 계정과 IBG_POC
 
@@ -289,6 +296,18 @@ WHERE principal IN ('C##CLOUD$SERVICE', 'IBG_POC')
                'iceberg-native-poc.s3.amazonaws.com',
                'iceberg-native-poc.s3.us-east-1.amazonaws.com')
 ORDER BY principal, host;
+```
+```text
+PRINCIPAL                      HOST                                                         LOWER_PORT UPPER_PORT PRIVILEGE
+------------------------------ ------------------------------------------------------------ ---------- ---------- ------------------------------
+C##CLOUD$SERVICE               iceberg-native-poc.s3.amazonaws.com                                 443        443 HTTP
+C##CLOUD$SERVICE               iceberg-native-poc.s3.us-east-1.amazonaws.com                       443        443 HTTP
+C##CLOUD$SERVICE               polaris-443.native-iceberg.test                                     443        443 HTTP
+IBG_POC                        iceberg-native-poc.s3.amazonaws.com                                 443        443 HTTP
+IBG_POC                        iceberg-native-poc.s3.us-east-1.amazonaws.com                       443        443 HTTP
+IBG_POC                        polaris-443.native-iceberg.test                                     443        443 HTTP
+
+6 행이 선택되었습니다.
 ```
 
 <a id="queries"></a>
@@ -759,12 +778,44 @@ SET LINESIZE 160 PAGESIZE 100
 COLUMN directory_name FORMAT A18
 COLUMN directory_path FORMAT A85
 ALTER SESSION SET CONTAINER = ORCLPDB2;
+```
+```text
+세션이 변경되었습니다.
+```
+
+```sql
 SHOW CON_NAME
+```
+```text
+CON_NAME
+------------------------------
+ORCLPDB2
+```
+
+```sql
 SELECT directory_name, directory_path FROM dba_directories WHERE directory_name = 'DATA_PUMP_DIR';
+```
+```text
+DIRECTORY_NAME     DIRECTORY_PATH
+------------------ -------------------------------------------------------------------------------------
+DATA_PUMP_DIR      /home/oracle/app/admin/orcl/dpdump/5FF997B8F3F89C7BE0630213000A3051
+```
+
+```sql
 SELECT grantee, privilege FROM dba_tab_privs
 WHERE type = 'DIRECTORY' AND table_name = 'DATA_PUMP_DIR' AND grantee = 'IBG_POC'
 ORDER BY privilege;
+```
+```text
+GRANTEE
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+PRIVILEGE
+------------------------------
+IBG_POC
+READ
 
+IBG_POC
+WRITE
 ```
 
 검증 PDB에는 `DATA_PUMP_DIR`이 이미 있다. 새 PDB에서 조회 결과가 0행일 때는 먼저 OS 디렉터리를 준비한다. 아래 DDL의 경로는 검증용 `ORCLPDB2`의 실제 경로이며 새 PDB에서는 그 PDB에 준비한 경로를 쓴다. [Oracle CREATE DIRECTORY](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/CREATE-DIRECTORY.html)
