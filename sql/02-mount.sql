@@ -24,8 +24,11 @@ BEGIN
   END IF;
 END;
 /
-SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 SET LINESIZE 120 TAB OFF
+COLUMN catalog_name FORMAT A19
+COLUMN catalog_type FORMAT A12
+COLUMN is_enabled FORMAT A9
+SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 COLUMN owner FORMAT A30
 COLUMN table_name FORMAT A50
 SELECT owner, table_name FROM TABLE(DBMS_CATALOG.GET_TABLES('MINIO_NATIVE_ONPREM'));

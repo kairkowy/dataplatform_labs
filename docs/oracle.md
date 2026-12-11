@@ -535,12 +535,16 @@ END;
 마운트에서 원천 파일 실습은 `NATIVE_POC / FILE_INVENTORY`, 장비 예제는 `NATIVE_POC / ACCESS_TEST`를 확인합니다.
 
 ```sql
+SET LINESIZE 120 TAB OFF
+COLUMN catalog_name FORMAT A19
+COLUMN catalog_type FORMAT A12
+COLUMN is_enabled FORMAT A9
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 ```
 ```text
-CATALOG_NAME                   CATALOG_TYPE                                                                               IS_ENABLE
------------------------------- ------------------------------------------------------------------------------------------ ---------
-MINIO_NATIVE_ONPREM            ICEBERG                                                                                    YES
+CATALOG_NAME        CATALOG_TYPE IS_ENABLE
+------------------- ------------ ---------
+MINIO_NATIVE_ONPREM ICEBERG      YES
 ```
 
 ```sql

@@ -2032,12 +2032,16 @@ END;
 마운트가 활성 상태이고 테이블 목록에 `NATIVE_POC / FILE_INVENTORY`가 나오는지 확인합니다. 이어서 같은 세션에서 테이블을 직접 조회합니다.
 
 ```sql
+SET LINESIZE 120 TAB OFF
+COLUMN catalog_name FORMAT A19
+COLUMN catalog_type FORMAT A12
+COLUMN is_enabled FORMAT A9
 SELECT catalog_name, catalog_type, is_enabled FROM user_mounted_catalogs WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 ```
 ```text
-CATALOG_NAME                   CATALOG_TYPE                                                                               IS_ENABLE
------------------------------- ------------------------------------------------------------------------------------------ ---------
-MINIO_NATIVE_ONPREM            ICEBERG                                                                                    YES
+CATALOG_NAME        CATALOG_TYPE IS_ENABLE
+------------------- ------------ ---------
+MINIO_NATIVE_ONPREM ICEBERG      YES
 ```
 
 ```sql
