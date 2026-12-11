@@ -17,7 +17,7 @@
 | ⑤ DB | [5 Oracle DB 구성과 조회](#oracle) | `IBG_POC@ORCLPDB2`의 두 뷰가 각각 5행, 수량 합계 1500 |
 | ⑥ 운영 | [6 서비스 시작·중지·재시작](#operations) | 재시작 후 같은 뷰로 결과 재확인 |
 
-검증 VM에서 읽기만 할 때는 [SQL*Plus로 바로 조회](#live-sql)부터 시작한다. 아래 Bash와 SQL*Plus 블록은 직접 복사해 실행할 수 있다. 동일 작업의 참고용 `*.sh`와 `*.sql` 파일도 [scripts](scripts/)와 [sql](sql/)에 있다.
+아래 Bash와 SQL*Plus 블록은 직접 복사해 실행할 수 있다. 동일 작업의 참고용 `*.sh`와 `*.sql` 파일도 [scripts](scripts/)와 [sql](sql/)에 있다.
 
 <a id="topology"></a>
 
@@ -78,38 +78,6 @@
 | DB | 해당 RU의 Oracle Home·SQL*Plus·orapki, Polaris 키 발급 실습용 curl·jq (오프라인 RPM) |
 
 Polaris 배포본과 MinIO 도메인 설정은 프로젝트 문서를 기준으로 확인할 수 있다. [Polaris 1.6.0 배포본](https://polaris.apache.org/downloads/1.6.0/) · [MinIO 서버 설정](https://github.com/minio/minio/blob/master/docs/config/README.md)
-
-<a id="live-sql"></a>
-
-### 이미 구성된 DB에서 바로 조회하기
-
-DB서버 VM `db-26-2`의 OS 계정 `oracle`로 터미널을 연다.
-
-```bash
-export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
-export ORACLE_SID=orcl
-export PATH="$ORACLE_HOME/bin:$PATH"
-sqlplus /nolog
-```
-
-SQL*Plus의 `SQL>`에서 아래 명령을 실행하고 DB 비밀번호를 입력한다. 이미 DBA 세션을 열어 두었다면 같은 프롬프트에서 `CONNECT`부터 실행할 수 있다.
-
-```sql
-CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
-SHOW USER
-SHOW CON_NAME
-```
-
-`USER is "IBG_POC"`, `CON_NAME = ORCLPDB2`가 접속 결과다. 아래에서 `SQL>` 문자는 입력하지 않는다.
-
-검증 VM에는 두 뷰가 이미 있다. 다음 두 문장을 그대로 실행한다.
-
-```sql
-SELECT id, item_name, quantity, status FROM v_access_test ORDER BY id;
-SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file;
-```
-
-첫 쿼리는 5행, 두 번째는 `5 / 1500`을 반환한다. 상태별 합계도 같은 세션에서 확인할 수 있다. [조회 SQL 전체](#code-06-query-views)
 
 <a id="minio"></a>
 
@@ -993,7 +961,7 @@ echo 'DNS 및 TLS 검증 성공'
 | 실습 계정과 로그 디렉터리 구성 | `SYS AS SYSDBA` · `ORCLPDB2` | `IBG_POC`가 패키지를 실행하고 전용 디렉터리에 로그를 쓸 수 있습니다. |
 | HTTPS 권한 구성 | `SYS AS SYSDBA` · 루트, 이어서 PDB | Polaris·MinIO 세 호스트에 대해 루트는 서비스 계정, PDB는 서비스 계정과 `IBG_POC`의 443 권한이 보입니다. |
 
-이미 구성된 검증 VM에서 데이터를 읽으려면 [5-5의 IBG_POC 접속](#queries)부터 진행합니다.
+이미 구성된 검증 VM에서 조회만 할 경우 [5-5의 IBG_POC 접속과 기존 뷰 조회](#live-sql)로 이동합니다.
 
 <a id="code-00-preflight"></a>
 
@@ -1270,36 +1238,52 @@ ORDER BY principal, host;
 <a id="queries"></a>
 <a id="src-sql"></a>
 
-### 5-5. IBG_POC로 접속하여 자격 증명 등록과 카탈로그 마운트
+<a id="live-sql"></a>
 
-이 절의 SQL은 모두 **DB서버 VM `db-26-2`에서 `IBG_POC`로 직접 로그인한 `ORCLPDB2` 세션**에서 실행합니다. 두 가지 조회 경로를 실습합니다.
+### 5-5. IBG_POC 접속과 기존 뷰 조회 · 신규 카탈로그 마운트
 
-| 조회하려는 대상 | 사용할 구문 |
-| --- | --- |
-| Polaris가 가리키는 현재 Iceberg 스냅샷 | 5-6의 `SELECT … FROM EXTERNAL` |
-| 특정 스냅샷 또는 개별 Parquet 파일 | 5-7에서 외부 테이블과 뷰를 만든 뒤 일반 `SELECT` |
+DB서버 VM `db-26-2`에서 `IBG_POC`로 `ORCLPDB2`에 직접 접속합니다. 검증 VM은 접속 후 기존 뷰를 바로 조회할 수 있습니다. 신규 구축에서는 접속을 확인한 뒤 자격 증명과 마운트를 구성합니다.
 
-#### ORCLPDB2 직접 접속
+#### SQL*Plus로 ORCLPDB2 접속
 
-DB 서버에 `orclpdb2` TNS 별칭이 등록되어 있으면 OS 계정 `oracle`의 Bash에서 아래 두 명령으로 접속할 수 있다. 비밀번호는 SQL*Plus 프롬프트에 입력한다. 별칭이 없거나 이미 SQL*Plus에 들어왔다면 다음 `CONNECT` 예제를 사용한다.
+새 터미널에서는 OS 계정 `oracle`의 Bash에서 환경을 설정합니다. 이미 SQL*Plus에서 DBA 작업을 마쳤다면 아래 `CONNECT`부터 실행합니다.
 
 ```bash
-tnsping orclpdb2
-sqlplus IBG_POC@orclpdb2
+export ORACLE_HOME=/home/oracle/app/product/oracle/dbhome
+export ORACLE_SID=orcl
+export PATH="$ORACLE_HOME/bin:$PATH"
+sqlplus /nolog
 ```
 
-DBA 작업을 마친 SQL*Plus 세션에서 아래 접속 명령을 실행합니다. 접속 형식은 `IBG_POC/<비밀번호>@orclpdb2`이며, 예제에서는 TNS 별칭 없이 PDB의 서비스명을 지정하고 암호는 프롬프트에 입력합니다. 새 OS 셸에서 시작할 때는 먼저 `sqlplus /nolog`를 실행합니다. DB 비밀번호를 물으면 입력하고 `SQL>`가 돌아올 때까지 기다립니다.
+`SQL>`에서 다음 명령을 실행하고 암호 프롬프트에 `IBG_POC`의 비밀번호를 입력합니다.
 
 ```sql
 CONNECT IBG_POC@//127.0.0.1:1521/orclpdb2.subnet0lab23ai.labswoko.oraclevcn.com
 ```
 
-실행 계정과 PDB, 기존 자격 증명과 마운트를 확인합니다.
+`orclpdb2` TNS 별칭이 등록된 환경은 Bash에서 `tnsping orclpdb2`로 별칭을 확인한 뒤 `sqlplus IBG_POC@orclpdb2`로도 접속할 수 있습니다. 접속한 세션에서 사용자와 컨테이너를 확인합니다.
 
 ```sql
 SHOW USER
 SHOW CON_NAME
+```
 
+결과는 각각 `IBG_POC`와 `ORCLPDB2`입니다.
+
+**기존 뷰 조회.** `V_ACCESS_TEST`와 `V_ACCESS_FILE`이 있는 검증 VM에서는 다음 두 문장을 실행합니다.
+
+```sql
+SELECT id, item_name, quantity, status FROM v_access_test ORDER BY id;
+SELECT COUNT(*) AS row_count, SUM(quantity) AS total_quantity FROM v_access_file;
+```
+
+첫 쿼리는 Iceberg 스냅샷의 5행을, 두 번째 쿼리는 MinIO의 Parquet 파일에서 `ROW_COUNT = 5`, `TOTAL_QUANTITY = 1500`을 반환합니다. 상태별 수량은 [5-8의 집계 SQL](#code-06-query-views)에서 확인할 수 있습니다.
+
+#### 자격 증명과 카탈로그 마운트 상태 확인
+
+신규 구축이나 마운트 점검 시에는 같은 `IBG_POC` 세션에서 다음을 조회합니다.
+
+```sql
 SELECT credential_name, enabled
 FROM user_credentials
 WHERE credential_name IN ('NATIVE_POLARIS_SERVICE_CRED', 'NATIVE_MINIO_CRED');
@@ -1309,7 +1293,7 @@ FROM user_mounted_catalogs
 WHERE catalog_name = 'MINIO_NATIVE_ONPREM';
 ```
 
-`SHOW USER`는 `IBG_POC`, `SHOW CON_NAME`은 `ORCLPDB2`여야 합니다. 검증 VM처럼 **자격 증명 두 개와 마운트가 이미 활성화되어 있으면 [5-6](#snapshot)로 이동**합니다. 자격 증명만 준비되어 있다면 아래 [카탈로그 마운트](#code-02-mount)부터 진행합니다. 기존 DB에서 발급 절차만 연습하려면 [2-2의 키 발급과 역할 연결](#polaris-client-secret)을 진행하고 새 키의 REST 조회 결과를 확인합니다.
+새 환경에서 조회 결과가 없으면 아래 [자격 증명 등록](#code-credentials)부터 진행합니다. 자격 증명 두 개가 이미 활성화되어 있으면 [카탈로그 마운트](#code-02-mount)로, `MINIO_NATIVE_ONPREM`까지 활성화되어 있으면 [5-6의 현재 스냅샷 조회](#snapshot)로 이동합니다.
 
 <a id="code-credentials"></a>
 
